@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
-import { Banknote, CircleDollarSign, CreditCard, Plus, ReceiptText, Search } from "lucide-react";
-import { listPayments } from "@/api/billing";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Banknote, CheckCircle2, CircleDollarSign, CreditCard, Plus, ReceiptText, Search, Wallet } from "lucide-react";
+import { createPayment as apiCreatePayment, listPayments, updatePaymentStatus } from "@/api/billing";
 import { Badge, type BadgeTone } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
@@ -60,27 +60,36 @@ export default function BillingView() {
   const [form, setForm] = useState<PaymentForm>(emptyPayment());
   const [formErrors, setFormErrors] = useState<PaymentFormErrors>({});
   const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+
+  const loadPayments = useCallback(async () => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const data = await listPayments(effectiveTenantId);
+      setItems(data);
+    } catch {
+      setError("No se pudieron cargar los cobros. Intenta nuevamente.");
+    } finally {
+      setIsLoading(false);
+    }
+  }, [effectiveTenantId]);
 
   useEffect(() => {
-    let active = true;
-    setIsLoading(true);
     setQuery("");
     setStatusFilter("all");
     setModalOpen(false);
     setForm(emptyPayment());
     setFormErrors({});
     setNotice(null);
-    void listPayments(effectiveTenantId).then((data) => {
-      if (!active) return;
-      setItems(data);
-      setIsLoading(false);
-    });
-    return () => { active = false; };
-  }, [effectiveTenantId]);
+    void loadPayments();
+  }, [loadPayments]);
 
   const billingLabel = t("billing", "Cobros");
   const customerLabel = t("customer", "Cliente");
+  const servicesLabel = t("services", "Servicios");
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -88,7 +97,7 @@ export default function BillingView() {
       const matchesStatus = statusFilter === "all" || p.status === statusFilter;
       const matchesQuery =
         !q ||
-        [p.concept, p.customerName, PAYMENT_METHOD_LABELS[p.method], PAYMENT_STATUS_LABELS[p.status]]
+        [p.id, p.concept, p.customerName, PAYMENT_METHOD_LABELS[p.method], PAYMENT_STATUS_LABELS[p.status]]
           .join(" ")
           .toLowerCase()
           .includes(q);
@@ -98,30 +107,47 @@ export default function BillingView() {
 
   const metrics = useMemo(() => {
     const today = todayIso();
-    const todays = items.filter((p) => p.date === today);
-    const collected = todays.filter((p) => p.status === "paid").reduce((sum, p) => sum + p.amountMxn, 0);
-    const pending = todays.filter((p) => p.status === "pending").reduce((sum, p) => sum + p.amountMxn, 0);
-    const paidCount = todays.filter((p) => p.status === "paid").length;
-    const avgTicket = paidCount ? Math.round(collected / paidCount) : 0;
-    return { collected, pending, avgTicket };
+    const todaysPaid = items.filter((p) => p.date === today && p.status === "paid");
+    const collected = todaysPaid.reduce((sum, p) => sum + p.amountMxn, 0);
+    const servicesCount = todaysPaid.length;
+
+    const byMethod = todaysPaid.reduce(
+      (acc, p) => {
+        acc[p.method] += p.amountMxn;
+        return acc;
+      },
+      { cash: 0, card: 0, transfer: 0 },
+    );
+
+    return { collected, servicesCount, byMethod };
   }, [items]);
 
-  function markAsPaid(id: string) {
+  async function markAsPaid(id: string) {
     if (!isAdmin) {
       setNotice("Solo un administrador puede registrar cambios de cobro.");
       return;
     }
-    setItems((prev) => prev.map((p) => (p.id === id ? { ...p, status: "paid" } : p)));
-    setNotice(null);
+    try {
+      await updatePaymentStatus(effectiveTenantId, id, "paid");
+      setItems((prev) => prev.map((p) => (p.id === id ? { ...p, status: "paid" } : p)));
+      setNotice(null);
+    } catch {
+      setNotice("No se pudo actualizar el estado del cobro.");
+    }
   }
 
-  function cancelPayment(id: string) {
+  async function cancelPayment(id: string) {
     if (!isAdmin) {
       setNotice("No tienes permisos para cancelar cobros. Solicita apoyo a un administrador.");
       return;
     }
-    setItems((prev) => prev.map((p) => (p.id === id ? { ...p, status: "cancelled" } : p)));
-    setNotice(null);
+    try {
+      await updatePaymentStatus(effectiveTenantId, id, "cancelled");
+      setItems((prev) => prev.map((p) => (p.id === id ? { ...p, status: "cancelled" } : p)));
+      setNotice(null);
+    } catch {
+      setNotice("No se pudo cancelar el cobro.");
+    }
   }
 
   function validateForm(next: PaymentForm): PaymentFormErrors {
@@ -132,7 +158,7 @@ export default function BillingView() {
     return nextErrors;
   }
 
-  function createPayment() {
+  async function handleCreatePayment() {
     if (!isAdmin) {
       setNotice("Solo un administrador puede registrar cobros.");
       return;
@@ -147,12 +173,19 @@ export default function BillingView() {
     setFormErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
-    const record: PaymentRecord = { id: `p-${Date.now()}`, ...normalized };
-    setItems((prev) => [record, ...prev]);
-    setModalOpen(false);
-    setForm(emptyPayment());
-    setFormErrors({});
-    setNotice(null);
+    setIsSaving(true);
+    try {
+      const record = await apiCreatePayment(effectiveTenantId, normalized);
+      setItems((prev) => [record, ...prev]);
+      setModalOpen(false);
+      setForm(emptyPayment());
+      setFormErrors({});
+      setNotice(null);
+    } catch {
+      setNotice("Ocurrió un problema al guardar el cobro. Intenta de nuevo.");
+    } finally {
+      setIsSaving(false);
+    }
   }
 
   return (
@@ -161,7 +194,7 @@ export default function BillingView() {
         <div>
           <p className="text-xs font-medium uppercase tracking-wide text-zinc-500">{tenant?.name ?? "Caja"}</p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-zinc-900">{billingLabel}</h1>
-          <p className="mt-1 text-sm text-zinc-500">Control de ingresos, cobros pendientes y movimientos del día.</p>
+          <p className="mt-1 text-sm text-zinc-500">Control de ingresos del día, cobros registrados y métodos de pago.</p>
         </div>
         {isAdmin ? (
           <Button onClick={() => { setForm(emptyPayment()); setFormErrors({}); setModalOpen(true); }} leftIcon={<Plus className="h-4 w-4" />} className="self-start">
@@ -175,9 +208,43 @@ export default function BillingView() {
       </div>
 
       <div className="grid gap-3 sm:grid-cols-3">
-        <MetricCard label="Ingresos cobrados (hoy)" value={formatCurrency(metrics.collected)} icon={<CircleDollarSign className="h-4 w-4" />} tone="success" />
-        <MetricCard label="Pendiente por cobrar (hoy)" value={formatCurrency(metrics.pending)} icon={<ReceiptText className="h-4 w-4" />} tone="warning" />
-        <MetricCard label="Ticket promedio (hoy)" value={formatCurrency(metrics.avgTicket)} icon={<Banknote className="h-4 w-4" />} tone="brand" />
+        <MetricCard
+          label="Ingresos del Día"
+          value={formatCurrency(metrics.collected)}
+          icon={<CircleDollarSign className="h-4 w-4" />}
+          tone="success"
+        />
+        <MetricCard
+          label={`${servicesLabel} Cobrados`}
+          value={String(metrics.servicesCount)}
+          icon={<CheckCircle2 className="h-4 w-4" />}
+          tone="brand"
+        />
+        <Card className="overflow-hidden border-zinc-200 shadow-none">
+          <div className="h-0.5 w-full bg-amber-400" />
+          <CardContent className="py-3.5">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-medium uppercase tracking-wide text-zinc-500">Desglose por Método</p>
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-amber-100 bg-amber-50 text-amber-600">
+                <Wallet className="h-3.5 w-3.5" />
+              </span>
+            </div>
+            <div className="mt-2 space-y-1 text-xs text-zinc-700">
+              <div className="flex justify-between">
+                <span>Efectivo:</span>
+                <span className="font-semibold tabular-nums">{formatCurrency(metrics.byMethod.cash)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Tarjeta:</span>
+                <span className="font-semibold tabular-nums">{formatCurrency(metrics.byMethod.card)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Transferencia:</span>
+                <span className="font-semibold tabular-nums">{formatCurrency(metrics.byMethod.transfer)}</span>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
       </div>
 
       <Card className="border-zinc-200 shadow-none">
@@ -189,7 +256,7 @@ export default function BillingView() {
           <div className="flex w-full max-w-xl flex-col gap-2 sm:flex-row sm:items-center">
             <div className="flex-1">
               <Input
-                placeholder={`Buscar por concepto o ${customerLabel.toLowerCase()}...`}
+                placeholder={`Buscar por folio, concepto o ${customerLabel.toLowerCase()}...`}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 leadingIcon={<Search className="h-4 w-4" />}
@@ -211,56 +278,69 @@ export default function BillingView() {
         </CardHeader>
         <CardContent className="p-0">
           {notice ? <div className="border-b border-zinc-200 bg-zinc-50 px-4 py-2 text-xs text-zinc-700">{notice}</div> : null}
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[860px] border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-zinc-200 bg-zinc-50/70 text-left">
-                  <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Fecha</th>
-                  <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Concepto</th>
-                  <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">{customerLabel}</th>
-                  <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Método</th>
-                  <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Estado</th>
-                  <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-zinc-500">Monto</th>
-                  <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-zinc-500">Acciones</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((p) => (
-                  <tr key={p.id} className="border-b border-zinc-100 last:border-0 hover:bg-zinc-50/50">
-                    <td className="px-4 py-3.5 align-top tabular-nums text-zinc-700">{formatDate(p.date)}</td>
-                    <td className="px-4 py-3.5 align-top"><p className="font-medium text-zinc-900">{p.concept}</p></td>
-                    <td className="px-4 py-3.5 align-top text-zinc-700">{p.customerName}</td>
-                    <td className="px-4 py-3.5 align-top text-zinc-700">
-                      <span className="inline-flex items-center gap-1.5"><MethodIcon method={p.method} />{PAYMENT_METHOD_LABELS[p.method]}</span>
-                    </td>
-                    <td className="px-4 py-3.5 align-top"><Badge tone={STATUS_TONE[p.status]} dot>{PAYMENT_STATUS_LABELS[p.status]}</Badge></td>
-                    <td className="px-4 py-3.5 align-top text-right font-medium tabular-nums text-zinc-900">{formatCurrency(p.amountMxn)}</td>
-                    <td className="px-4 py-3.5 align-top">
-                      <div className="flex justify-end gap-2">
-                        {p.status === "pending" ? (
-                          <>
-                            <button type="button" onClick={() => markAsPaid(p.id)} className="rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50" disabled={!isAdmin} title={isAdmin ? "Marcar como pagado" : "Solo administrador"}>Marcar pagado</button>
-                            <button type="button" onClick={() => cancelPayment(p.id)} className="rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs font-medium text-zinc-500 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50" disabled={!isAdmin} title={isAdmin ? "Cancelar cobro" : "Solo administrador"}>Cancelar</button>
-                          </>
-                        ) : (
-                          <span className="px-2.5 py-1.5 text-xs text-zinc-400">—</span>
-                        )}
-                      </div>
-                    </td>
+          {error ? (
+            <div className="flex flex-col items-center gap-3 px-4 py-10 text-center">
+              <p className="text-sm text-zinc-600">{error}</p>
+              <Button variant="outline" onClick={() => void loadPayments()}>Reintentar</Button>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[940px] border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-zinc-200 bg-zinc-50/70 text-left">
+                    <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Folio</th>
+                    <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Concepto</th>
+                    <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">{customerLabel}</th>
+                    <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-zinc-500">Monto</th>
+                    <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Método</th>
+                    <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Estado</th>
+                    <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Fecha</th>
+                    <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-zinc-500">Acciones</th>
                   </tr>
-                ))}
-                {isLoading ? (
-                  <tr>
-                    <td colSpan={6} className="px-4 py-10 text-center text-sm text-zinc-500">
-                      Cargando registros...
-                    </td>
-                  </tr>
-                ) : filtered.length === 0 ? (
-                  <tr><td colSpan={7} className="px-4 py-12 text-center text-sm text-zinc-500">No hay movimientos para mostrar.</td></tr>
-                ) : null}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {filtered.map((p) => (
+                    <tr key={p.id} className="border-b border-zinc-100 last:border-0 hover:bg-zinc-50/50">
+                      <td className="px-4 py-3.5 align-top font-mono text-xs uppercase text-zinc-600">{p.id}</td>
+                      <td className="px-4 py-3.5 align-top"><p className="font-medium text-zinc-900">{p.concept}</p></td>
+                      <td className="px-4 py-3.5 align-top text-zinc-700">{p.customerName}</td>
+                      <td className="px-4 py-3.5 align-top text-right font-medium tabular-nums text-zinc-900">{formatCurrency(p.amountMxn)}</td>
+                      <td className="px-4 py-3.5 align-top text-zinc-700">
+                        <span className="inline-flex items-center gap-1.5"><MethodIcon method={p.method} />{PAYMENT_METHOD_LABELS[p.method]}</span>
+                      </td>
+                      <td className="px-4 py-3.5 align-top"><Badge tone={STATUS_TONE[p.status]} dot>{PAYMENT_STATUS_LABELS[p.status]}</Badge></td>
+                      <td className="px-4 py-3.5 align-top tabular-nums text-zinc-700">{formatDate(p.date)}</td>
+                      <td className="px-4 py-3.5 align-top">
+                        <div className="flex justify-end gap-2">
+                          {p.status === "pending" ? (
+                            <>
+                              <button type="button" onClick={() => void markAsPaid(p.id)} className="rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50" disabled={!isAdmin} title={isAdmin ? "Marcar como pagado" : "Solo administrador"}>Marcar pagado</button>
+                              <button type="button" onClick={() => void cancelPayment(p.id)} className="rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs font-medium text-zinc-500 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50" disabled={!isAdmin} title={isAdmin ? "Cancelar cobro" : "Solo administrador"}>Cancelar</button>
+                            </>
+                          ) : (
+                            <span className="px-2.5 py-1.5 text-xs text-zinc-400">—</span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {isLoading ? (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-10 text-center text-sm text-zinc-500">
+                        Cargando registros...
+                      </td>
+                    </tr>
+                  ) : filtered.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-12 text-center text-sm text-zinc-500">
+                        Aún no hay cobros registrados con ese filtro.
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -268,9 +348,14 @@ export default function BillingView() {
         open={modalOpen}
         onClose={() => setModalOpen(false)}
         title="Registrar cobro"
-        description="Registra un movimiento de caja en el estado local."
+        description="Registra un movimiento de caja para el negocio actual."
         size="lg"
-        footer={<><Button variant="outline" onClick={() => setModalOpen(false)}>Cancelar</Button><Button onClick={createPayment}>Guardar</Button></>}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setModalOpen(false)} disabled={isSaving}>Cancelar</Button>
+            <Button onClick={() => void handleCreatePayment()} disabled={isSaving}>{isSaving ? "Guardando..." : "Guardar"}</Button>
+          </>
+        }
       >
         <div className="grid gap-4 sm:grid-cols-2">
           <Input label="Fecha" type="date" value={form.date} onChange={(e) => setForm((p) => ({ ...p, date: e.target.value }))} />
