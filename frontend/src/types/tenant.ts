@@ -7,6 +7,7 @@ export const MODULE_SLUGS = [
   "customers",
   "services",
   "billing",
+  "staff-availability",
 ] as const;
 
 export type ModuleSlug = (typeof MODULE_SLUGS)[number];

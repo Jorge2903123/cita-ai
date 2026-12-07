@@ -16,15 +16,15 @@ export type ButtonSize = "sm" | "md" | "lg" | "icon";
 
 const VARIANTS: Record<ButtonVariant, string> = {
   primary:
-    "bg-gray-900 text-white shadow-sm hover:bg-gray-800 focus-visible:ring-gray-400",
+    "bg-[var(--tenant-primary)] text-[var(--tenant-primary-foreground)] shadow-sm hover:brightness-95 active:brightness-90 focus-visible:ring-[color-mix(in_srgb,var(--tenant-primary)_35%,white)]",
   secondary:
     "bg-slate-900 text-white shadow-sm hover:bg-slate-800 focus-visible:ring-slate-400",
   outline:
-    "border border-gray-200 bg-white text-gray-700 shadow-sm hover:border-gray-300 hover:bg-gray-50 focus-visible:ring-gray-300",
+    "border border-zinc-200 bg-white text-zinc-700 shadow-sm hover:border-zinc-300 hover:bg-zinc-50 focus-visible:ring-zinc-300",
   ghost:
     "text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:ring-slate-300",
   danger:
-    "border border-gray-300 bg-white text-gray-900 shadow-sm hover:bg-gray-50 focus-visible:ring-gray-400",
+    "border border-rose-200 bg-white text-rose-700 shadow-sm hover:bg-rose-50 focus-visible:ring-rose-200",
 };
 
 const SIZES: Record<ButtonSize, string> = {

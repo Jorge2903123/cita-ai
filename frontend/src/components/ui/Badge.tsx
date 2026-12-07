@@ -10,12 +10,21 @@ export type BadgeTone =
   | "info";
 
 const TONES: Record<BadgeTone, string> = {
-  neutral: "bg-slate-100 text-slate-600 ring-slate-200",
-  brand: "bg-gray-100 text-gray-700 ring-gray-200",
-  success: "bg-gray-100 text-gray-700 ring-gray-200",
-  warning: "bg-gray-50 text-gray-700 ring-gray-300",
-  danger: "bg-gray-200 text-gray-900 ring-gray-300",
-  info: "bg-gray-50 text-gray-600 ring-gray-200",
+  neutral: "bg-zinc-50 text-zinc-600 ring-zinc-200",
+  brand: "bg-[var(--tenant-primary-soft)] text-[var(--tenant-primary)] ring-[color-mix(in_srgb,var(--tenant-primary)_20%,white)]",
+  success: "bg-emerald-50 text-emerald-700 ring-emerald-200/80",
+  warning: "bg-amber-50 text-amber-700 ring-amber-200/80",
+  danger: "bg-rose-50 text-rose-700 ring-rose-200/80",
+  info: "bg-sky-50 text-sky-700 ring-sky-200/80",
+};
+
+const DOT_TONES: Record<BadgeTone, string> = {
+  neutral: "bg-zinc-400",
+  brand: "bg-[var(--tenant-primary)]",
+  success: "bg-emerald-500",
+  warning: "bg-amber-500",
+  danger: "bg-rose-500",
+  info: "bg-sky-500",
 };
 
 export interface BadgeProps {
@@ -39,7 +48,7 @@ export function Badge({
         className,
       )}
     >
-      {dot ? <span className="h-1.5 w-1.5 rounded-full bg-current" /> : null}
+      {dot ? <span className={cn("h-1.5 w-1.5 rounded-full", DOT_TONES[tone])} /> : null}
       {children}
     </span>
   );

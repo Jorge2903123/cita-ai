@@ -1,27 +1,12 @@
 import { APP_ENV } from "@/config/env";
-import type { AuthSession, UserRole } from "@/types/tenant";
-import { isUserRole } from "@/utils/tenant";
+import type { AuthSession } from "@/types/tenant";
 import { apiClient } from "./client";
+import { readDemoRole, wait } from "./mock/shared";
 import { setApiContext } from "./runtime";
 
 export interface LoginPayload {
   email: string;
   password: string;
-}
-
-function readDemoRole(): UserRole {
-  if (typeof window === "undefined") {
-    return "admin";
-  }
-
-  const role = new URLSearchParams(window.location.search).get("role");
-  return isUserRole(role) ? role : "admin";
-}
-
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    window.setTimeout(resolve, ms);
-  });
 }
 
 function buildDemoSession(
