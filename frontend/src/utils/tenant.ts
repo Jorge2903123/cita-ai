@@ -118,7 +118,11 @@ export function applyTenantTheme(theme: TenantTheme | undefined): void {
   root.style.setProperty("--tenant-primary-foreground", foreground);
   root.style.setProperty(
     "--tenant-primary-soft",
-    `color-mix(in srgb, ${safeTheme.primary} 11%, white)`,
+    `color-mix(in srgb, ${safeTheme.primary} 10%, white)`,
+  );
+  root.style.setProperty(
+    "--tenant-primary-muted",
+    `color-mix(in srgb, ${safeTheme.primary} 16%, white)`,
   );
   root.style.setProperty("--tenant-secondary", safeTheme.secondary);
 

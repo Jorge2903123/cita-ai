@@ -5,7 +5,7 @@ import type {
   UserRole,
 } from "@/types/tenant";
 import { TenantNotFoundError } from "@/utils/errors";
-import { isUserRole } from "@/utils/tenant";
+import { readDemoRole, wait } from "./shared";
 
 const DEMO_TENANTS: Record<string, TenantConfig> = {
   "barberia-elite": {
@@ -14,13 +14,13 @@ const DEMO_TENANTS: Record<string, TenantConfig> = {
     name: "Barbería Elite",
     business_type: "barbershop",
     theme: {
-      primary: "#4f46e5",
-      secondary: "#111827",
-      accent: "#818cf8",
+      primary: "#1E3A5F",
+      secondary: "#0F172A",
+      accent: "#3B6A97",
       on_primary: "#ffffff",
-      surface: "#f8fafc",
+      surface: "#F8FAFC",
     },
-    modules: ["appointments", "customers", "services", "billing"],
+    modules: ["appointments", "customers", "services", "billing", "staff-availability"],
     labels: {
       customer: "Cliente",
       customers: "Clientes",
@@ -32,14 +32,15 @@ const DEMO_TENANTS: Record<string, TenantConfig> = {
       service: "Servicio",
       services: "Servicios",
       billing: "Caja",
+      availability: "Disponibilidad",
     },
     role_permissions: {
       admin: {
-        modules: ["appointments", "customers", "services", "billing"],
+        modules: ["appointments", "customers", "services", "billing", "staff-availability"],
         actions: ["read", "create", "update", "delete", "manage"],
       },
       staff: {
-        modules: ["appointments", "customers", "services"],
+        modules: ["appointments", "customers", "services", "staff-availability"],
         actions: ["read", "create", "update"],
       },
       customer: {
@@ -54,13 +55,13 @@ const DEMO_TENANTS: Record<string, TenantConfig> = {
     name: "Veterinaria PetCare",
     business_type: "veterinary",
     theme: {
-      primary: "#059669",
-      secondary: "#064e3b",
-      accent: "#34d399",
+      primary: "#0F766E",
+      secondary: "#134E4A",
+      accent: "#2DD4BF",
       on_primary: "#ffffff",
-      surface: "#f0fdf4",
+      surface: "#F0FDFA",
     },
-    modules: ["appointments", "customers", "services", "billing"],
+    modules: ["appointments", "customers", "services", "billing", "staff-availability"],
     labels: {
       customer: "Paciente",
       customers: "Pacientes",
@@ -73,14 +74,15 @@ const DEMO_TENANTS: Record<string, TenantConfig> = {
       service: "Tratamiento",
       services: "Tratamientos",
       billing: "Cobros",
+      availability: "Disponibilidad",
     },
     role_permissions: {
       admin: {
-        modules: ["appointments", "customers", "services", "billing"],
+        modules: ["appointments", "customers", "services", "billing", "staff-availability"],
         actions: ["read", "create", "update", "delete", "manage"],
       },
       staff: {
-        modules: ["appointments", "customers", "services"],
+        modules: ["appointments", "customers", "services", "staff-availability"],
         actions: ["read", "create", "update"],
       },
       customer: {
@@ -95,13 +97,13 @@ const DEMO_TENANTS: Record<string, TenantConfig> = {
     name: "Taller MotorLab",
     business_type: "auto_repair",
     theme: {
-      primary: "#d97706",
-      secondary: "#1c1917",
-      accent: "#fbbf24",
-      on_primary: "#1c1917",
-      surface: "#fffbeb",
+      primary: "#C2410C",
+      secondary: "#1C1917",
+      accent: "#FB923C",
+      on_primary: "#ffffff",
+      surface: "#FFF7ED",
     },
-    modules: ["appointments", "customers", "billing"],
+    modules: ["appointments", "customers", "billing", "staff-availability"],
     labels: {
       customer: "Cliente",
       customers: "Clientes",
@@ -114,14 +116,15 @@ const DEMO_TENANTS: Record<string, TenantConfig> = {
       service: "Servicio",
       services: "Servicios",
       billing: "Facturación",
+      availability: "Disponibilidad",
     },
     role_permissions: {
       admin: {
-        modules: ["appointments", "customers", "billing"],
+        modules: ["appointments", "customers", "billing", "staff-availability"],
         actions: ["read", "create", "update", "delete", "manage"],
       },
       staff: {
-        modules: ["appointments", "customers"],
+        modules: ["appointments", "customers", "staff-availability"],
         actions: ["read", "create", "update"],
       },
       customer: {
@@ -156,21 +159,6 @@ const DEMO_PROFILES: Record<UserRole, AuthSession["user"]> = {
   },
 };
 
-function readDemoRole(): UserRole {
-  if (typeof window === "undefined") {
-    return "admin";
-  }
-
-  const role = new URLSearchParams(window.location.search).get("role");
-  return isUserRole(role) ? role : "admin";
-}
-
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    window.setTimeout(resolve, ms);
-  });
-}
-
 export async function fetchMockBootstrap(
   tenantId: string,
 ): Promise<BootstrapResponse> {
@@ -192,8 +180,4 @@ export async function fetchMockBootstrap(
       user: { ...profile, tenant_id: tenant.tenant_id },
     },
   };
-}
-
-export function getDemoTenantIds(): string[] {
-  return Object.keys(DEMO_TENANTS);
 }

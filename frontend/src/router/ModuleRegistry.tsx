@@ -4,6 +4,7 @@ import {
   type LazyExoticComponent,
 } from "react";
 import {
+  CalendarClock,
   CalendarDays,
   ReceiptText,
   Users,
@@ -49,6 +50,13 @@ export const MODULE_REGISTRY: Record<ModuleSlug, ModuleDefinition> = {
     description: "Caja, ingresos y transacciones del negocio.",
     icon: ReceiptText,
     component: lazy(() => import("@/modules/billing/BillingView")),
+  },
+  "staff-availability": {
+    slug: "staff-availability",
+    labelKey: "availability",
+    description: "Disponibilidad y acceso rápido del personal.",
+    icon: CalendarClock,
+    component: lazy(() => import("@/modules/staff/StaffAvailabilityView")),
   },
 };
 

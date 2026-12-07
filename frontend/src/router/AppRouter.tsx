@@ -14,13 +14,17 @@ function ModuleIndexRedirect() {
     return null;
   }
 
-  const [firstModule] = getAllowedModules(tenant, role);
-
-  if (!firstModule) {
+  const allowed = getAllowedModules(tenant, role);
+  if (allowed.length === 0) {
     return <ModulesEmptyState />;
   }
 
-  return <Navigate to={getModulePath(tenant, firstModule)} replace />;
+  const preferred = role === "staff" && allowed.includes("staff-availability")
+    ? "staff-availability"
+    : allowed[0];
+
+  if (!preferred) return <ModulesEmptyState />;
+  return <Navigate to={getModulePath(tenant, preferred)} replace />;
 }
 
 function DashboardShell() {
