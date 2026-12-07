@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { NotFoundView } from "@/components/feedback/NotFoundView";
 import { DashboardLayout } from "@/layouts/DashboardLayout";
 import { useTenant } from "@/hooks/useTenant";
+import PublicAppointmentConfirmView from "@/modules/appointments/PublicAppointmentConfirmView";
 import LoginView from "@/modules/auth/LoginView";
 import { getAllowedModules, getModulePath } from "@/utils/tenant";
 import { ModuleOutlet, ModulesEmptyState } from "./ModuleOutlet";
@@ -41,6 +42,14 @@ export function AppRouter() {
   return (
     <Routes>
       <Route path="/login" element={<LoginView />} />
+      <Route
+        path="/confirm/:token"
+        element={<PublicAppointmentConfirmView />}
+      />
+      <Route
+        path="/t/:tenantId/confirm/:token"
+        element={<PublicAppointmentConfirmView />}
+      />
       <Route path="/t/:tenantId" element={<DashboardShell />}>
         <Route index element={<ModuleIndexRedirect />} />
         <Route path=":moduleSlug" element={<ModuleOutlet />} />

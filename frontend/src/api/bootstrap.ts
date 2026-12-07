@@ -1,15 +1,15 @@
 import { APP_ENV } from "@/config/env";
-import type {
-  BootstrapResponse,
-  RawBootstrapResponse,
-} from "@/types/tenant";
 import {
   ApiError,
   BootstrapFormatError,
   TenantNotFoundError,
 } from "@/utils/errors";
+import { httpGet, runMockTransport } from "./client";
+import type {
+  BootstrapResponse,
+  RawBootstrapResponse,
+} from "./contracts";
 import { fetchMockBootstrap } from "./mock/bootstrap";
-import { apiClient } from "./client";
 import { setApiContext } from "./runtime";
 
 export interface FetchBootstrapOptions {
@@ -39,11 +39,12 @@ export async function fetchBootstrap(
   setApiContext({ tenantId, token: options.token ?? null });
 
   if (APP_ENV.useMockApi) {
+    await runMockTransport(80);
     return fetchMockBootstrap(tenantId);
   }
 
   try {
-    const { data } = await apiClient.get<RawBootstrapResponse>(
+    const data = await httpGet<RawBootstrapResponse>(
       `/bootstrap/${encodeURIComponent(tenantId)}`,
     );
 

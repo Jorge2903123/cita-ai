@@ -1,16 +1,20 @@
 import { APP_ENV } from "@/config/env";
 import type { AuthSession } from "@/types/tenant";
-import { apiClient } from "./client";
-import { readDemoRole, wait } from "./mock/shared";
-import { setApiContext } from "./runtime";
+import { httpGet, httpPost, runMockTransport } from "./client";
+import type {
+  LoginRequest,
+  LoginResponse,
+  SessionMeResponse,
+  SwitchTenantRequest,
+  SwitchTenantResponse,
+} from "./contracts";
+import { readDemoRole } from "./mock/shared";
+import { getApiContext, setApiContext } from "./runtime";
 
-export interface LoginPayload {
-  email: string;
-  password: string;
-}
+export type LoginPayload = LoginRequest;
 
 function buildDemoSession(
-  payload: LoginPayload,
+  payload: LoginRequest,
   tenantId: string,
 ): AuthSession {
   const [localPart] = payload.email.split("@");
@@ -30,16 +34,81 @@ function buildDemoSession(
 }
 
 export async function loginWithPassword(
-  payload: LoginPayload,
+  payload: LoginRequest,
   tenantId: string,
-): Promise<AuthSession> {
-  if (APP_ENV.useMockApi) {
-    await wait(320);
-    return buildDemoSession(payload, tenantId);
-  }
-
+): Promise<LoginResponse> {
   setApiContext({ tenantId, token: null });
 
-  const { data } = await apiClient.post<AuthSession>("/auth/login", payload);
-  return data;
+  if (APP_ENV.useMockApi) {
+    await runMockTransport(320);
+    const session = buildDemoSession(payload, tenantId);
+    setApiContext({ tenantId, token: session.access_token });
+    return session;
+  }
+
+  const session = await httpPost<LoginResponse, LoginRequest>(
+    "/auth/login",
+    payload,
+  );
+  setApiContext({ tenantId, token: session.access_token });
+  return session;
+}
+
+export async function fetchCurrentSession(
+  tenantId: string,
+): Promise<SessionMeResponse> {
+  if (APP_ENV.useMockApi) {
+    await runMockTransport(120);
+    const role = readDemoRole();
+    const token = getApiContext().token ?? `demo.${tenantId}.${role}`;
+    setApiContext({ tenantId, token });
+
+    return {
+      user: {
+        id: `demo-${role}`,
+        name: "Usuario Demo",
+        email: "demo@citaai.com",
+        role,
+        tenant_id: tenantId,
+      },
+      memberships: [
+        {
+          tenant_id: tenantId,
+          tenant_slug: tenantId,
+          tenant_name: tenantId,
+          role,
+          is_default: true,
+        },
+      ],
+    };
+  }
+
+  return httpGet<SessionMeResponse>("/auth/me");
+}
+
+export async function switchTenantMembership(
+  payload: SwitchTenantRequest,
+): Promise<SwitchTenantResponse> {
+  if (APP_ENV.useMockApi) {
+    await runMockTransport(150);
+    const session = buildDemoSession(
+      { email: "demo@citaai.com", password: "" },
+      payload.tenant_id,
+    );
+    setApiContext({
+      tenantId: payload.tenant_id,
+      token: session.access_token,
+    });
+    return session;
+  }
+
+  const session = await httpPost<SwitchTenantResponse, SwitchTenantRequest>(
+    "/auth/switch-tenant",
+    payload,
+  );
+  setApiContext({
+    tenantId: payload.tenant_id,
+    token: session.access_token,
+  });
+  return session;
 }
