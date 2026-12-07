@@ -1,634 +1,1045 @@
-import { useEffect, useMemo, useState } from "react";
-import { AlertCircle, CalendarPlus, Clock3, List, Search } from "lucide-react";
-import { listAppointments } from "@/api/appointments";
-import { listServices } from "@/api/services";
-import { loadStaffAvailability } from "@/api/staffAvailability";
-import type { StaffAvailability } from "@/modules/staff/types";
+import { useMemo, useState, type FormEvent } from "react";
+import {
+  Calendar,
+  CalendarDays,
+  Car,
+  Check,
+  Clock,
+  List,
+  PawPrint,
+  Plus,
+  Scissors,
+  Sparkles,
+  UserCheck,
+  X,
+} from "lucide-react";
 import { Badge, type BadgeTone } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
-import { Card, CardContent, CardHeader } from "@/components/ui/Card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
+import { useAuth } from "@/hooks/useAuth";
 import { useDynamicLabel } from "@/hooks/useDynamicLabel";
 import { useTenant } from "@/hooks/useTenant";
+import type { BusinessType, TenantConfig, UserRole } from "@/types/tenant";
 import { cn } from "@/utils/cn";
-import { formatCurrency, formatDate } from "@/utils/format";
-import { addMinutesToTime, isPastDate, minutesToLabel, todayLocalIso, toUpperText } from "@/utils/forms";
-import { APPOINTMENT_STATUS_LABELS, type Appointment, type AppointmentStatus } from "./types";
 
-type StatusFilter = "all" | AppointmentStatus;
-type ViewMode = "list" | "calendar";
-type ServiceOption = { id: string; name: string; durationMin: number; priceMxn?: number };
-type AppointmentForm = { date: string; start: string; end: string; customerName: string; serviceId: string; serviceName: string; durationMin: number; professionalName: string; note: string };
-type FormErrors = { date?: string; customerName?: string; serviceId?: string; start?: string; end?: string };
+type AppointmentStatus = "pending" | "confirmed" | "completed" | "cancelled";
+type ViewMode = "day" | "week";
+type WeekDayKey = "lun" | "mar" | "mie" | "jue" | "vie" | "sab";
+type TenantMockKey = "barberia-elite" | "veterinaria-petcare" | "taller-mecanico";
 
-const STATUS_TONE: Record<AppointmentStatus, BadgeTone> = { pending: "warning", confirmed: "info", completed: "success", cancelled: "neutral" };
-const STATUS_FILTERS: { key: StatusFilter; label: string }[] = [
-  { key: "all", label: "Todas" },
-  { key: "pending", label: "Pendientes" },
-  { key: "confirmed", label: "Confirmadas" },
-  { key: "completed", label: "Completadas" },
-  { key: "cancelled", label: "Canceladas" },
-];
-const BARBER_FALLBACK_SERVICES: ServiceOption[] = [
-  { id: "fb-1", name: "CORTE CLÁSICO", durationMin: 40, priceMxn: 180 },
-  { id: "fb-2", name: "CORTE + BARBA", durationMin: 60, priceMxn: 280 },
-  { id: "fb-3", name: "AFEITADO TRADICIONAL", durationMin: 30, priceMxn: 150 },
-];
-const FALLBACK_SERVICES: Record<string, ServiceOption[]> = {
-  "barberia-elite": BARBER_FALLBACK_SERVICES,
+interface AppointmentItem {
+  id: string;
+  day: WeekDayKey;
+  time: string;
+  durationMinutes: number;
+  customerName: string;
+  itemDetail: string;
+  serviceName: string;
+  professionalName: string;
+  status: AppointmentStatus;
+  notes?: string;
+}
+
+interface DayOption {
+  key: WeekDayKey;
+  shortLabel: string;
+  fullLabel: string;
+  dateNumber: string;
+}
+
+interface TenantPresetCatalog {
+  services: string[];
+  professionals: string[];
+  itemPlaceholder: string;
+  customerPlaceholder: string;
+}
+
+const WEEK_DAYS: readonly DayOption[] = [
+  { key: "lun", shortLabel: "Lun", fullLabel: "Lunes (Hoy)", dateNumber: "07" },
+  { key: "mar", shortLabel: "Mar", fullLabel: "Martes", dateNumber: "08" },
+  { key: "mie", shortLabel: "Mié", fullLabel: "Miércoles", dateNumber: "09" },
+  { key: "jue", shortLabel: "Jue", fullLabel: "Jueves", dateNumber: "10" },
+  { key: "vie", shortLabel: "Vie", fullLabel: "Viernes", dateNumber: "11" },
+  { key: "sab", shortLabel: "Sáb", fullLabel: "Sábado", dateNumber: "12" },
+] as const;
+
+const STATUS_META: Record<
+  AppointmentStatus,
+  { label: string; tone: BadgeTone; pillClass: string }
+> = {
+  pending: {
+    label: "Pendiente",
+    tone: "warning",
+    pillClass: "bg-amber-50 text-amber-800 ring-amber-200",
+  },
+  confirmed: {
+    label: "Confirmada",
+    tone: "info",
+    pillClass: "bg-sky-50 text-sky-800 ring-sky-200",
+  },
+  completed: {
+    label: "Completada",
+    tone: "success",
+    pillClass: "bg-emerald-50 text-emerald-800 ring-emerald-200",
+  },
+  cancelled: {
+    label: "Cancelada",
+    tone: "danger",
+    pillClass: "bg-rose-50 text-rose-800 ring-rose-200",
+  },
+};
+
+const TENANT_CATALOGS: Record<TenantMockKey, TenantPresetCatalog> = {
+  "barberia-elite": {
+    services: [
+      "Corte + Barba Premium",
+      "Fade Clásico",
+      "Ritual de Barba con Toalla Caliente",
+      "Corte Caballero + Ceja",
+    ],
+    professionals: ["Diego Morales", "Andrés Silva", "Fernando Ríos"],
+    itemPlaceholder: "Ej. Fade clásico con navaja",
+    customerPlaceholder: "Ej. Mateo Hernández",
+  },
+  "veterinaria-petcare": {
+    services: [
+      "Consulta General + Vacuna",
+      "Desparasitación y Revisión",
+      "Baño Medicado y Estética",
+      "Ultrasonido Preventivo",
+    ],
+    professionals: ["Dra. Valeria Mendoza", "Dr. Javier Ríos", "Dra. Camila Soto"],
+    itemPlaceholder: "Ej. Toby - Perro Pug (3 años)",
+    customerPlaceholder: "Ej. Sofía Ramírez",
+  },
+  "taller-mecanico": {
+    services: [
+      "Afinación Mayor + Cambio de Aceite",
+      "Diagnóstico de Frenos ABS",
+      "Alineación y Balanceo",
+      "Escaneo Electrónico General",
+    ],
+    professionals: [
+      "Ing. Héctor Domínguez",
+      "Mtro. Raúl Salazar",
+      "Téc. Arturo Méndez",
+    ],
+    itemPlaceholder: "Ej. Nissan Versa - ABC-123",
+    customerPlaceholder: "Ej. Roberto Navarro",
+  },
+};
+
+const INITIAL_MOCK_APPOINTMENTS: Record<TenantMockKey, AppointmentItem[]> = {
+  "barberia-elite": [
+    {
+      id: "barb-1",
+      day: "lun",
+      time: "09:30",
+      durationMinutes: 45,
+      customerName: "Mateo Hernández",
+      itemDetail: "Fade clásico + perfilado",
+      serviceName: "Corte + Barba Premium",
+      professionalName: "Diego Morales",
+      status: "completed",
+      notes: "Cliente frecuente, prefiere acabado natural.",
+    },
+    {
+      id: "barb-2",
+      day: "lun",
+      time: "11:00",
+      durationMinutes: 30,
+      customerName: "Sebastián Cruz",
+      itemDetail: "Crop texturizado",
+      serviceName: "Fade Clásico",
+      professionalName: "Andrés Silva",
+      status: "confirmed",
+    },
+    {
+      id: "barb-3",
+      day: "lun",
+      time: "13:00",
+      durationMinutes: 40,
+      customerName: "Luis Fernando Ortiz",
+      itemDetail: "Barba completa y vapor",
+      serviceName: "Ritual de Barba con Toalla Caliente",
+      professionalName: "Diego Morales",
+      status: "pending",
+    },
+    {
+      id: "barb-4",
+      day: "lun",
+      time: "16:30",
+      durationMinutes: 30,
+      customerName: "Emiliano Paredes",
+      itemDetail: "Taper fade medio",
+      serviceName: "Corte Caballero + Ceja",
+      professionalName: "Fernando Ríos",
+      status: "cancelled",
+    },
+    {
+      id: "barb-5",
+      day: "mar",
+      time: "10:30",
+      durationMinutes: 45,
+      customerName: "Gabriel Vázquez",
+      itemDetail: "Mullet moderno",
+      serviceName: "Corte + Barba Premium",
+      professionalName: "Diego Morales",
+      status: "confirmed",
+    },
+    {
+      id: "barb-6",
+      day: "mie",
+      time: "12:00",
+      durationMinutes: 30,
+      customerName: "Rodrigo Luna",
+      itemDetail: "Corte ejecutivo",
+      serviceName: "Fade Clásico",
+      professionalName: "Andrés Silva",
+      status: "pending",
+    },
+    {
+      id: "barb-7",
+      day: "vie",
+      time: "17:00",
+      durationMinutes: 45,
+      customerName: "Daniel Navarro",
+      itemDetail: "Low fade + barba",
+      serviceName: "Corte + Barba Premium",
+      professionalName: "Fernando Ríos",
+      status: "confirmed",
+    },
+  ],
   "veterinaria-petcare": [
-    { id: "fb-1", name: "CONSULTA GENERAL", durationMin: 30, priceMxn: 450 },
-    { id: "fb-2", name: "VACUNACIÓN", durationMin: 20, priceMxn: 380 },
-    { id: "fb-3", name: "BAÑO Y ESTÉTICA", durationMin: 60, priceMxn: 320 },
+    {
+      id: "vet-1",
+      day: "lun",
+      time: "09:00",
+      durationMinutes: 40,
+      customerName: "Sofía Ramírez",
+      itemDetail: "Toby - Perro Pug",
+      serviceName: "Consulta General + Vacuna",
+      professionalName: "Dra. Valeria Mendoza",
+      status: "confirmed",
+      notes: "Refuerzo anual séxtuple.",
+    },
+    {
+      id: "vet-2",
+      day: "lun",
+      time: "11:15",
+      durationMinutes: 30,
+      customerName: "Alejandro Vega",
+      itemDetail: "Luna - Gato Siamés",
+      serviceName: "Desparasitación y Revisión",
+      professionalName: "Dr. Javier Ríos",
+      status: "pending",
+    },
+    {
+      id: "vet-3",
+      day: "lun",
+      time: "14:00",
+      durationMinutes: 60,
+      customerName: "Mariana Castro",
+      itemDetail: "Max - Golden Retriever",
+      serviceName: "Baño Medicado y Estética",
+      professionalName: "Dra. Camila Soto",
+      status: "completed",
+    },
+    {
+      id: "vet-4",
+      day: "mar",
+      time: "10:00",
+      durationMinutes: 45,
+      customerName: "Jorge Luis Soto",
+      itemDetail: "Kira - Husky Siberiano",
+      serviceName: "Ultrasonido Preventivo",
+      professionalName: "Dra. Valeria Mendoza",
+      status: "confirmed",
+    },
+    {
+      id: "vet-5",
+      day: "jue",
+      time: "12:30",
+      durationMinutes: 30,
+      customerName: "Paola Guerrero",
+      itemDetail: "Milo - Bulldog Francés",
+      serviceName: "Consulta General + Vacuna",
+      professionalName: "Dr. Javier Ríos",
+      status: "pending",
+    },
+    {
+      id: "vet-6",
+      day: "sab",
+      time: "10:30",
+      durationMinutes: 50,
+      customerName: " Fernanda León",
+      itemDetail: "Nala - Cocker Spaniel",
+      serviceName: "Baño Medicado y Estética",
+      professionalName: "Dra. Camila Soto",
+      status: "confirmed",
+    },
   ],
   "taller-mecanico": [
-    { id: "fb-1", name: "CAMBIO DE ACEITE", durationMin: 60, priceMxn: 850 },
-    { id: "fb-2", name: "DIAGNÓSTICO ELÉCTRICO", durationMin: 90, priceMxn: 600 },
-    { id: "fb-3", name: "ALINEACIÓN Y BALANCEO", durationMin: 60, priceMxn: 650 },
+    {
+      id: "tall-1",
+      day: "lun",
+      time: "08:30",
+      durationMinutes: 90,
+      customerName: "Roberto Navarro",
+      itemDetail: "Nissan Versa - ABC-123",
+      serviceName: "Afinación Mayor + Cambio de Aceite",
+      professionalName: "Ing. Héctor Domínguez",
+      status: "confirmed",
+      notes: "Aceite sintético 5W-30 solicitado.",
+    },
+    {
+      id: "tall-2",
+      day: "lun",
+      time: "11:00",
+      durationMinutes: 60,
+      customerName: "Patricia Jiménez",
+      itemDetail: "Volkswagen Jetta - XYZ-987",
+      serviceName: "Diagnóstico de Frenos ABS",
+      professionalName: "Mtro. Raúl Salazar",
+      status: "pending",
+    },
+    {
+      id: "tall-3",
+      day: "lun",
+      time: "14:30",
+      durationMinutes: 45,
+      customerName: "Carlos Mendoza",
+      itemDetail: "Chevrolet Aveo - MNO-456",
+      serviceName: "Alineación y Balanceo",
+      professionalName: "Téc. Arturo Méndez",
+      status: "cancelled",
+    },
+    {
+      id: "tall-4",
+      day: "mie",
+      time: "09:30",
+      durationMinutes: 60,
+      customerName: "Laura Campos",
+      itemDetail: "Mazda 3 - PQR-321",
+      serviceName: "Escaneo Electrónico General",
+      professionalName: "Ing. Héctor Domínguez",
+      status: "confirmed",
+    },
+    {
+      id: "tall-5",
+      day: "vie",
+      time: "10:00",
+      durationMinutes: 120,
+      customerName: "Ricardo Torres",
+      itemDetail: "Honda Civic - STU-654",
+      serviceName: "Afinación Mayor + Cambio de Aceite",
+      professionalName: "Mtro. Raúl Salazar",
+      status: "pending",
+    },
   ],
 };
 
-function defaultProfessional(tenantId: string): string {
-  if (tenantId === "barberia-elite") return "MARCO DÍAZ";
-  if (tenantId === "veterinaria-petcare") return "DRA. SOFÍA RUIZ";
-  return "LUIS ANDRADE";
-}
-function fallbackServiceOptions(tenantId: string): ServiceOption[] {
-  return FALLBACK_SERVICES[tenantId] ?? BARBER_FALLBACK_SERVICES;
-}
-
-function toServiceOptions(items: { id: string; name: string; durationMin: number; priceMxn: number; active: boolean }[], tenantId: string): ServiceOption[] {
-  const active = items.filter((s) => s.active);
-  if (active.length > 0) {
-    return active.map((s) => ({ id: s.id, name: toUpperText(s.name), durationMin: s.durationMin > 0 ? s.durationMin : 30, priceMxn: s.priceMxn }));
+function resolveTenantMockKey(tenant: TenantConfig | null): TenantMockKey {
+  const id = (tenant?.tenant_id ?? tenant?.slug ?? "").toLowerCase();
+  if (id.includes("veterinaria") || tenant?.business_type === "veterinary") {
+    return "veterinaria-petcare";
   }
-  return fallbackServiceOptions(tenantId);
-}
-function emptyForm(tenantId: string, options: ServiceOption[], date?: string): AppointmentForm {
-  const first = options[0];
-  const start = "09:00";
-  const durationMin = first?.durationMin ?? 30;
-  return { date: date ?? todayLocalIso(), start, end: addMinutesToTime(start, durationMin), customerName: "", serviceId: first?.id ?? "", serviceName: first?.name ?? "", durationMin, professionalName: defaultProfessional(tenantId), note: "" };
-}
-function toMinutes(hhmm: string): number { const [h, m] = hhmm.split(":").map(Number); return (h || 0) * 60 + (m || 0); }
-function durationMinutes(item: Appointment): number { const diff = toMinutes(item.end) - toMinutes(item.start); return diff > 0 ? diff : 30; }
-
-type AvailabilityIssue = { tone: "warn" | "off"; message: string };
-
-function getAvailabilityIssue(
-  availability: StaffAvailability | null,
-  dateIso: string,
-  start: string,
-  end: string,
-): AvailabilityIssue | null {
-  if (!availability) return null;
-  if (availability.status === "off") return { tone: "off", message: "Este especialista está marcado como no disponible." };
-  if (availability.status === "break") return { tone: "warn", message: "Este especialista está en descanso (puede requerir confirmación)." };
-  if (!dateIso || !/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return null;
-  const day = new Date(`${dateIso}T00:00:00`).getDay();
-  if (!availability.activeDays.includes(day)) return { tone: "warn", message: "La fecha seleccionada está fuera de los días activos del especialista." };
-  if (!start || !end) return null;
-  const s = toMinutes(start);
-  const e = toMinutes(end);
-  const ws = toMinutes(availability.start);
-  const we = toMinutes(availability.end);
-  if (s < ws || e > we) {
-    return { tone: "warn", message: `Fuera del horario disponible (${availability.start}–${availability.end}).` };
+  if (id.includes("taller") || tenant?.business_type === "auto_repair") {
+    return "taller-mecanico";
   }
-  return null;
-}
-function statusAccent(status: AppointmentStatus): string {
-  if (status === "confirmed") return "border-l-sky-400";
-  if (status === "pending") return "border-l-amber-400";
-  if (status === "completed") return "border-l-emerald-400";
-  return "border-l-zinc-300";
+  return "barberia-elite";
 }
 
-export default function AppointmentsView() {
-  const { tenant, tenantId } = useTenant();
-  const t = useDynamicLabel();
-  const effectiveTenantId = tenantId ?? "barberia-elite";
-  const hasServicesModule = tenant?.modules.includes("services") ?? false;
-  const [items, setItems] = useState<Appointment[]>([]);
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [query, setQuery] = useState("");
-  const [modalOpen, setModalOpen] = useState(false);
-  const [serviceOptions, setServiceOptions] = useState<ServiceOption[]>(() => fallbackServiceOptions(effectiveTenantId));
-  const [form, setForm] = useState<AppointmentForm>(() => emptyForm(effectiveTenantId, fallbackServiceOptions(effectiveTenantId)));
-  const [errors, setErrors] = useState<FormErrors>({});
-  const [viewMode, setViewMode] = useState<ViewMode>("calendar");
-  const [selectedDate, setSelectedDate] = useState<string>(() => todayLocalIso());
-  const [staffAvailability, setStaffAvailability] = useState<StaffAvailability[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+function renderBusinessItemIcon(businessType: BusinessType | undefined) {
+  switch (businessType) {
+    case "veterinary":
+      return <PawPrint className="h-3.5 w-3.5 text-emerald-700" />;
+    case "auto_repair":
+      return <Car className="h-3.5 w-3.5 text-amber-700" />;
+    default:
+      return <Scissors className="h-3.5 w-3.5 text-slate-600" />;
+  }
+}
 
-  useEffect(() => {
-    let active = true;
-    setIsLoading(true);
-    setQuery("");
-    setStatusFilter("all");
-    setErrors({});
-    void (async () => {
-      const [nextItems, availability, services] = await Promise.all([
-        listAppointments(effectiveTenantId),
-        loadStaffAvailability(effectiveTenantId),
-        hasServicesModule ? listServices(effectiveTenantId) : Promise.resolve([]),
-      ]);
-      if (!active) return;
-      const options = hasServicesModule ? toServiceOptions(services, effectiveTenantId) : fallbackServiceOptions(effectiveTenantId);
-      setItems(nextItems);
-      setServiceOptions(options);
-      setForm(emptyForm(effectiveTenantId, options));
-      setStaffAvailability(availability);
-      const today = todayLocalIso();
-      const preferred = nextItems.find((i) => i.date >= today && i.status !== "cancelled")?.date ?? nextItems[0]?.date ?? today;
-      setSelectedDate(preferred);
-      setIsLoading(false);
-    })();
-    return () => { active = false; };
-  }, [effectiveTenantId, hasServicesModule]);
+export function AppointmentsView() {
+  const { tenant } = useTenant();
+  const { user } = useAuth();
+  const label = useDynamicLabel();
 
-  useEffect(() => {
-    function refresh() { void loadStaffAvailability(effectiveTenantId).then(setStaffAvailability); }
-    window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
-  }, [effectiveTenantId]);
+  const tenantKey = resolveTenantMockKey(tenant);
+  const catalog = TENANT_CATALOGS[tenantKey];
 
-  const appointmentLabel = t("appointment", "Cita");
-  const appointmentsLabel = t("appointments", "Citas");
-  const customerLabel = t("customer", "Cliente");
-  const serviceLabel = t("service", "Servicio");
-  const professionalLabel = t("professional", "Profesional");
+  const customerLabel = label("customer", "Cliente");
+  const professionalLabel = label("professional", "Profesional");
+  const appointmentLabel = label("appointment", "Cita");
+  const appointmentsLabel = label("appointments", "Citas");
+  const itemLabel = label("item", "Registro");
+  const serviceLabel = label("service", "Servicio");
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return items.filter((item) => {
-      const matchesStatus = statusFilter === "all" || item.status === statusFilter;
-      const matchesQuery = !q || item.customerName.toLowerCase().includes(q) || item.serviceName.toLowerCase().includes(q) || item.professionalName.toLowerCase().includes(q);
-      return matchesStatus && matchesQuery;
-    });
-  }, [items, query, statusFilter]);
+  const currentRole: UserRole = user?.role ?? "admin";
+  const roleActions = tenant?.role_permissions?.[currentRole]?.actions;
 
-  const sorted = useMemo(() => [...filtered].sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)), [filtered]);
-  const counts = useMemo(() => ({
-    all: items.length,
-    pending: items.filter((i) => i.status === "pending").length,
-    confirmed: items.filter((i) => i.status === "confirmed").length,
-    completed: items.filter((i) => i.status === "completed").length,
-    cancelled: items.filter((i) => i.status === "cancelled").length,
-  }), [items]);
+  const canCreateAppointment = useMemo(() => {
+    if (!roleActions) {
+      return true;
+    }
+    return roleActions.includes("create") || roleActions.includes("manage");
+  }, [roleActions]);
 
-  const dayItems = useMemo(() => sorted.filter((i) => i.date === selectedDate), [sorted, selectedDate]);
-  const nextAppointment = useMemo(() => {
-    const now = new Date();
-    const nowIso = todayLocalIso();
-    const nowMin = now.getHours() * 60 + now.getMinutes();
-    const upcoming = [...items].filter((i) => i.status === "pending" || i.status === "confirmed").sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
-    return upcoming.find((i) => i.date > nowIso || (i.date === nowIso && toMinutes(i.start) >= nowMin)) ?? upcoming[0] ?? null;
-  }, [items]);
+  const canManageStatus = useMemo(() => {
+    if (currentRole === "customer") {
+      return false;
+    }
+    if (!roleActions) {
+      return true;
+    }
+    return roleActions.includes("update") || roleActions.includes("manage");
+  }, [currentRole, roleActions]);
 
-  const selectedProfessionalAvailability = useMemo(() => {
-    const name = form.professionalName.trim().toLocaleUpperCase("es-MX");
-    if (!name) return null;
-    return staffAvailability.find((s) => s.name.trim().toLocaleUpperCase("es-MX") === name) ?? null;
-  }, [form.professionalName, staffAvailability]);
+  const [appointmentsByTenant, setAppointmentsByTenant] = useState<
+    Record<TenantMockKey, AppointmentItem[]>
+  >(INITIAL_MOCK_APPOINTMENTS);
 
-  const availabilityIssue = useMemo(
-    () => getAvailabilityIssue(selectedProfessionalAvailability, form.date, form.start, form.end),
-    [selectedProfessionalAvailability, form.date, form.start, form.end],
+  const [viewMode, setViewMode] = useState<ViewMode>("day");
+  const [selectedDay, setSelectedDay] = useState<WeekDayKey>("lun");
+  const [statusFilter, setStatusFilter] = useState<AppointmentStatus | "all">(
+    "all",
   );
 
-  const professionalOptions = useMemo(() => {
-    const names = Array.from(new Set([
-      ...staffAvailability.map((s) => s.name),
-      ...items.map((i) => i.professionalName),
-      defaultProfessional(effectiveTenantId),
-    ].map((n) => n.trim()).filter(Boolean)));
-    return names;
-  }, [staffAvailability, items, effectiveTenantId]);
+  // Estado del Modal de creación
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [formDay, setFormDay] = useState<WeekDayKey>("lun");
+  const [formTime, setFormTime] = useState("12:00");
+  const [formCustomer, setFormCustomer] = useState("");
+  const [formItemDetail, setFormItemDetail] = useState("");
+  const [formService, setFormService] = useState("");
+  const [formProfessional, setFormProfessional] = useState("");
+  const [formStatus, setFormStatus] = useState<AppointmentStatus>("confirmed");
+  const [formNotes, setFormNotes] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
 
-  function setStatus(id: string, status: AppointmentStatus) {
-    setItems((prev) => prev.map((it) => (it.id === id ? { ...it, status } : it)));
-  }
-  function openModal(date?: string) {
-    const next = emptyForm(effectiveTenantId, serviceOptions, date ?? selectedDate ?? todayLocalIso());
-    const firstAvailable = staffAvailability.find((s) => s.status === "available");
-    setForm(firstAvailable ? { ...next, professionalName: firstAvailable.name } : next);
-    setErrors({});
-    setModalOpen(true);
-  }
-  function handleServiceChange(serviceId: string) {
-    const option = serviceOptions.find((s) => s.id === serviceId);
-    if (!option) {
-      setForm((p) => ({ ...p, serviceId: "", serviceName: "", durationMin: 30, end: addMinutesToTime(p.start, 30) }));
+  const currentAppointments = useMemo(() => {
+    const list = appointmentsByTenant[tenantKey] ?? [];
+    return [...list].sort((a, b) => a.time.localeCompare(b.time));
+  }, [appointmentsByTenant, tenantKey]);
+
+  const dayAppointments = useMemo(() => {
+    return currentAppointments.filter((item) => {
+      const matchesDay = item.day === selectedDay;
+      const matchesStatus =
+        statusFilter === "all" || item.status === statusFilter;
+      return matchesDay && matchesStatus;
+    });
+  }, [currentAppointments, selectedDay, statusFilter]);
+
+  const dayStats = useMemo(() => {
+    const forDay = currentAppointments.filter((item) => item.day === selectedDay);
+    return {
+      total: forDay.length,
+      confirmed: forDay.filter((item) => item.status === "confirmed").length,
+      pending: forDay.filter((item) => item.status === "pending").length,
+      completed: forDay.filter((item) => item.status === "completed").length,
+    };
+  }, [currentAppointments, selectedDay]);
+
+  const openCreateModal = (presetDay?: WeekDayKey) => {
+    setFormDay(presetDay ?? selectedDay);
+    setFormTime("12:00");
+    setFormCustomer(currentRole === "customer" && user?.name ? user.name : "");
+    setFormItemDetail("");
+    setFormService(catalog.services[0] ?? "");
+    setFormProfessional(catalog.professionals[0] ?? "");
+    setFormStatus(currentRole === "customer" ? "pending" : "confirmed");
+    setFormNotes("");
+    setFormError(null);
+    setIsModalOpen(true);
+  };
+
+  const handleCreateAppointment = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+
+    const cleanCustomer = formCustomer.trim();
+    const cleanItem = formItemDetail.trim();
+    const cleanService = formService.trim();
+    const cleanProfessional = formProfessional.trim();
+
+    if (!cleanCustomer || !cleanItem || !cleanService || !cleanProfessional) {
+      setFormError(
+        `Completa ${customerLabel.toLowerCase()}, ${itemLabel.toLowerCase()}, ${serviceLabel.toLowerCase()} y ${professionalLabel.toLowerCase()}.`,
+      );
       return;
     }
-    setForm((p) => ({ ...p, serviceId: option.id, serviceName: option.name, durationMin: option.durationMin, end: addMinutesToTime(p.start, option.durationMin) }));
-  }
-  function handleStartChange(start: string) {
-    setForm((p) => ({ ...p, start, end: addMinutesToTime(start, p.durationMin || 30) }));
-  }
-  function validateForm(next: AppointmentForm): FormErrors {
-    const nextErrors: FormErrors = {};
-    if (!next.date) nextErrors.date = "La fecha es obligatoria.";
-    else if (isPastDate(next.date)) nextErrors.date = "No se permite agendar en una fecha anterior a hoy.";
-    if (!next.customerName.trim()) nextErrors.customerName = `El nombre del ${customerLabel.toLowerCase()} es obligatorio.`;
-    if (!next.serviceId || !next.serviceName.trim()) nextErrors.serviceId = `Selecciona un ${serviceLabel.toLowerCase()}.`;
-    if (!next.start) nextErrors.start = "La hora de inicio es obligatoria.";
-    if (!next.end) nextErrors.end = "La hora de término es obligatoria.";
-    if (next.start && next.end && next.end <= next.start) nextErrors.end = "La hora de término debe ser posterior a la hora de inicio.";
-    return nextErrors;
-  }
-  function handleCreate() {
-    const normalized: AppointmentForm = {
-      ...form,
-      customerName: toUpperText(form.customerName.trim()),
-      professionalName: toUpperText(form.professionalName.trim()),
-      note: toUpperText(form.note.trim()),
-      serviceName: toUpperText(form.serviceName.trim()),
+
+    const newAppointment: AppointmentItem = {
+      id: `${tenantKey}-${Date.now()}`,
+      day: formDay,
+      time: formTime || "12:00",
+      durationMinutes: tenant?.business_type === "auto_repair" ? 60 : 40,
+      customerName: cleanCustomer,
+      itemDetail: cleanItem,
+      serviceName: cleanService,
+      professionalName: cleanProfessional,
+      status: formStatus,
+      notes: formNotes.trim() || undefined,
     };
-    const nextErrors = validateForm(normalized);
-    setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) return;
-    const newItem: Appointment = {
-      id: `a-${Date.now()}`,
-      date: normalized.date,
-      start: normalized.start,
-      end: normalized.end,
-      customerName: normalized.customerName,
-      serviceName: normalized.serviceName,
-      professionalName: normalized.professionalName || toUpperText(professionalLabel),
-      status: "pending",
-      note: normalized.note || undefined,
-    };
-    setItems((prev) => [newItem, ...prev]);
-    setSelectedDate(normalized.date);
-    setModalOpen(false);
-    setForm(emptyForm(effectiveTenantId, serviceOptions, normalized.date));
-  }
+
+    setAppointmentsByTenant((prev) => ({
+      ...prev,
+      [tenantKey]: [...(prev[tenantKey] ?? []), newAppointment],
+    }));
+
+    setSelectedDay(formDay);
+    setIsModalOpen(false);
+  };
+
+  const handleStatusChange = (
+    appointmentId: string,
+    nextStatus: AppointmentStatus,
+  ) => {
+    setAppointmentsByTenant((prev) => ({
+      ...prev,
+      [tenantKey]: (prev[tenantKey] ?? []).map((item) =>
+        item.id === appointmentId ? { ...item, status: nextStatus } : item,
+      ),
+    }));
+  };
+
+  const selectedDayMeta =
+    WEEK_DAYS.find((day) => day.key === selectedDay) ?? WEEK_DAYS[0];
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-zinc-500">{tenant?.name ?? "Agenda"}</p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-zinc-900">{appointmentsLabel}</h1>
-          <p className="mt-1 text-sm text-zinc-500">Agenda operativa y seguimiento por {customerLabel.toLowerCase()}.</p>
+    <div className="space-y-6">
+      {/* Barra superior de acciones y selector de vista */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="inline-flex w-full rounded-xl border border-slate-200 bg-slate-100/80 p-1 sm:w-auto">
+          <button
+            type="button"
+            onClick={() => setViewMode("day")}
+            className={cn(
+              "inline-flex flex-1 items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition sm:flex-initial",
+              viewMode === "day"
+                ? "bg-white text-slate-900 shadow-sm"
+                : "text-slate-600 hover:text-slate-900",
+            )}
+          >
+            <List className="h-4 w-4" />
+            Lista de turnos del día
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("week")}
+            className={cn(
+              "inline-flex flex-1 items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition sm:flex-initial",
+              viewMode === "week"
+                ? "bg-white text-slate-900 shadow-sm"
+                : "text-slate-600 hover:text-slate-900",
+            )}
+          >
+            <CalendarDays className="h-4 w-4" />
+            Agenda semanal
+          </button>
         </div>
-        <Button onClick={() => openModal()} leftIcon={<CalendarPlus className="h-4 w-4" />} className="self-start shadow-sm">
-          Agendar {appointmentLabel.toLowerCase()}
-        </Button>
+
+        {canCreateAppointment ? (
+          <Button
+            onClick={() => openCreateModal()}
+            leftIcon={<Plus className="h-4 w-4" />}
+            className="w-full sm:w-auto"
+          >
+            Nueva {appointmentLabel}
+          </Button>
+        ) : null}
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-zinc-200/80 bg-white/70 px-4 py-2.5 backdrop-blur-[1px]">
-        <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-zinc-400">Resumen</span>
-        <div className="h-4 w-px bg-zinc-200/80 hidden sm:block" aria-hidden="true" />
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm">
-          <button type="button" onClick={() => setStatusFilter("pending")} className={cn("inline-flex items-center gap-2 text-zinc-600 transition-colors hover:text-zinc-900", statusFilter === "pending" && "text-zinc-900")}>
-            <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-            <span className="text-zinc-500">Pendientes</span>
-            <span className="font-semibold tabular-nums text-zinc-800">{counts.pending}</span>
-          </button>
-          <button type="button" onClick={() => setStatusFilter("confirmed")} className={cn("inline-flex items-center gap-2 text-zinc-600 transition-colors hover:text-zinc-900", statusFilter === "confirmed" && "text-zinc-900")}>
-            <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
-            <span className="text-zinc-500">Confirmadas</span>
-            <span className="font-semibold tabular-nums text-zinc-800">{counts.confirmed}</span>
-          </button>
-          <button type="button" onClick={() => setStatusFilter("completed")} className={cn("inline-flex items-center gap-2 text-zinc-600 transition-colors hover:text-zinc-900", statusFilter === "completed" && "text-zinc-900")}>
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            <span className="text-zinc-500">Completadas</span>
-            <span className="font-semibold tabular-nums text-zinc-800">{counts.completed}</span>
-          </button>
-          <button type="button" onClick={() => setStatusFilter("cancelled")} className={cn("inline-flex items-center gap-2 text-zinc-600 transition-colors hover:text-zinc-900", statusFilter === "cancelled" && "text-zinc-900")}>
-            <span className="h-1.5 w-1.5 rounded-full bg-zinc-300" />
-            <span className="text-zinc-500">Canceladas</span>
-            <span className="font-semibold tabular-nums text-zinc-800">{counts.cancelled}</span>
-          </button>
-          {statusFilter !== "all" ? (
-            <button type="button" onClick={() => setStatusFilter("all")} className="ml-1 text-xs font-medium text-[var(--tenant-primary)] underline-offset-2 hover:underline">
-              Ver todas
-            </button>
-          ) : null}
-        </div>
+      {/* Tarjetas resumen del día activo */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Card className="p-4">
+          <p className="text-xs font-medium text-slate-500">
+            Total ({selectedDayMeta?.shortLabel ?? "Hoy"})
+          </p>
+          <p className="mt-1 text-2xl font-bold text-slate-900">
+            {dayStats.total}
+          </p>
+        </Card>
+        <Card className="p-4">
+          <p className="text-xs font-medium text-slate-500">Confirmadas</p>
+          <p className="mt-1 text-2xl font-bold text-sky-700">
+            {dayStats.confirmed}
+          </p>
+        </Card>
+        <Card className="p-4">
+          <p className="text-xs font-medium text-slate-500">Pendientes</p>
+          <p className="mt-1 text-2xl font-bold text-amber-700">
+            {dayStats.pending}
+          </p>
+        </Card>
+        <Card className="p-4">
+          <p className="text-xs font-medium text-slate-500">Completadas</p>
+          <p className="mt-1 text-2xl font-bold text-emerald-700">
+            {dayStats.completed}
+          </p>
+        </Card>
       </div>
 
-      <Card className="overflow-hidden border-zinc-200/90 shadow-none">
-        <CardHeader className="gap-3 border-zinc-200/80 bg-white px-4 py-3 sm:px-5">
-          <div className="flex w-full flex-col gap-3 lg:flex-row lg:items-center">
-            <div className="min-w-0 flex-1">
-              <Input
-                placeholder={`Buscar ${customerLabel.toLowerCase()}, servicio o ${professionalLabel.toLowerCase()}...`}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                leadingIcon={<Search className="h-4 w-4" />}
-                aria-label="Buscar citas"
-                className="h-9"
-              />
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="sr-only" htmlFor="status-filter">Estado</label>
-              <select
-                id="status-filter"
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-                className="h-9 rounded-xl border border-zinc-200 bg-white px-3 text-sm text-zinc-700 outline-none transition focus:border-[var(--tenant-primary)] focus:ring-2 focus:ring-[var(--tenant-primary-soft)]"
-              >
-                {STATUS_FILTERS.map((f) => (
-                  <option key={f.key} value={f.key}>{f.label}</option>
-                ))}
-              </select>
-              <div className="inline-flex rounded-lg border border-zinc-200 bg-white p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setViewMode("calendar")}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-all",
-                    viewMode === "calendar" ? "bg-zinc-900 text-white shadow-sm" : "text-zinc-600 hover:text-zinc-900",
-                  )}
-                >
-                  <Clock3 className="h-3.5 w-3.5" />Agenda
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode("list")}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-all",
-                    viewMode === "list" ? "bg-zinc-900 text-white shadow-sm" : "text-zinc-600 hover:text-zinc-900",
-                  )}
-                >
-                  <List className="h-3.5 w-3.5" />Lista
-                </button>
+      {viewMode === "day" ? (
+        <div className="space-y-4">
+          {/* Selector de día y filtro por estado */}
+          <Card>
+            <CardContent className="flex flex-col gap-3 py-3.5 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0">
+                {WEEK_DAYS.map((day) => {
+                  const isActive = day.key === selectedDay;
+                  return (
+                    <button
+                      key={day.key}
+                      type="button"
+                      onClick={() => setSelectedDay(day.key)}
+                      className={cn(
+                        "flex min-w-[64px] flex-col items-center rounded-xl border px-3 py-2 text-xs transition",
+                        isActive
+                          ? "border-slate-900 bg-slate-900 text-white shadow-sm"
+                          : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50",
+                      )}
+                    >
+                      <span className="font-medium">{day.shortLabel}</span>
+                      <span
+                        className={cn(
+                          "mt-0.5 text-sm font-bold",
+                          isActive ? "text-white" : "text-slate-900",
+                        )}
+                      >
+                        {day.dateNumber}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { value: "all", text: "Todas" },
+                    { value: "pending", text: "Pendientes" },
+                    { value: "confirmed", text: "Confirmadas" },
+                    { value: "completed", text: "Completadas" },
+                    { value: "cancelled", text: "Canceladas" },
+                  ] as const
+                ).map((filterOption) => (
+                  <button
+                    key={filterOption.value}
+                    type="button"
+                    onClick={() => setStatusFilter(filterOption.value)}
+                    className={cn(
+                      "rounded-lg px-2.5 py-1.5 text-xs font-medium transition",
+                      statusFilter === filterOption.value
+                        ? "bg-slate-900 text-white"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200/70",
+                    )}
+                  >
+                    {filterOption.text}
+                  </button>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Listado de turnos del día */}
+          {dayAppointments.length === 0 ? (
+            <Card>
+              <CardContent className="flex flex-col items-center justify-center py-12 text-center">
+                <Calendar className="h-10 w-10 text-slate-300" />
+                <p className="mt-3 text-sm font-semibold text-slate-900">
+                  No hay {appointmentsLabel.toLowerCase()} registradas para este
+                  filtro
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Cambia el día o crea una nueva{" "}
+                  {appointmentLabel.toLowerCase()} en la agenda.
+                </p>
+                {canCreateAppointment ? (
+                  <Button
+                    size="sm"
+                    className="mt-4"
+                    leftIcon={<Plus className="h-3.5 w-3.5" />}
+                    onClick={() => openCreateModal()}
+                  >
+                    Nueva {appointmentLabel}
+                  </Button>
+                ) : null}
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="space-y-3">
+              {dayAppointments.map((appointment) => {
+                const statusInfo = STATUS_META[appointment.status];
+                return (
+                  <Card
+                    key={appointment.id}
+                    className="transition hover:border-slate-300"
+                  >
+                    <CardContent className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between">
+                      {/* Bloque Hora + Datos Principales */}
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
+                        <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 sm:min-w-[104px] sm:flex-col sm:items-center sm:gap-0.5">
+                          <span className="inline-flex items-center gap-1 text-sm font-bold text-slate-900">
+                            <Clock className="h-3.5 w-3.5 text-slate-500 sm:hidden" />
+                            {appointment.time}
+                          </span>
+                          <span className="text-[11px] font-medium text-slate-500">
+                            {appointment.durationMinutes} min
+                          </span>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-medium text-slate-500">
+                              {customerLabel}:
+                            </span>
+                            <h4 className="text-sm font-semibold text-slate-900">
+                              {appointment.customerName}
+                            </h4>
+                            <Badge
+                              tone={statusInfo.tone}
+                              dot
+                              className={statusInfo.pillClass}
+                            >
+                              {statusInfo.label}
+                            </Badge>
+                          </div>
+
+                          <p className="text-sm font-medium text-slate-700">
+                            {appointment.serviceName}
+                          </p>
+
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
+                            <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1 font-medium text-slate-800">
+                              {renderBusinessItemIcon(tenant?.business_type)}
+                              <span>
+                                {itemLabel}: {appointment.itemDetail}
+                              </span>
+                            </span>
+
+                            <span className="inline-flex items-center gap-1.5">
+                              <UserCheck className="h-3.5 w-3.5 text-slate-400" />
+                              <span>
+                                {professionalLabel}:{" "}
+                                <strong className="font-medium text-slate-800">
+                                  {appointment.professionalName}
+                                </strong>
+                              </span>
+                            </span>
+                          </div>
+
+                          {appointment.notes ? (
+                            <p className="text-xs text-slate-500">
+                              Nota: {appointment.notes}
+                            </p>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      {/* Acciones rápidas según permisos RBAC */}
+                      {canManageStatus &&
+                      appointment.status !== "completed" &&
+                      appointment.status !== "cancelled" ? (
+                        <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 sm:border-t-0 sm:pt-0">
+                          {appointment.status === "pending" ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              leftIcon={<Check className="h-3.5 w-3.5" />}
+                              onClick={() =>
+                                handleStatusChange(appointment.id, "confirmed")
+                              }
+                            >
+                              Confirmar
+                            </Button>
+                          ) : null}
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            leftIcon={<Sparkles className="h-3.5 w-3.5" />}
+                            onClick={() =>
+                              handleStatusChange(appointment.id, "completed")
+                            }
+                          >
+                            Completar
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            aria-label={`Cancelar ${appointmentLabel}`}
+                            onClick={() =>
+                              handleStatusChange(appointment.id, "cancelled")
+                            }
+                          >
+                            <X className="h-4 w-4 text-slate-500" />
+                          </Button>
+                        </div>
+                      ) : null}
+                    </CardContent>
+                  </Card>
+                );
+              })}
             </div>
-          </div>
-        </CardHeader>
-
-        <CardContent className="p-4 sm:p-5">
-          {viewMode === "calendar" ? (
-            <div className="grid gap-4 xl:grid-cols-[260px_minmax(0,1fr)]">
-              <div className="space-y-3">
-                <div className="rounded-xl border border-zinc-200/90 bg-white p-3">
-                  <label className="block">
-                    <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.12em] text-zinc-500">Ir a fecha</span>
-                    <input
-                      type="date"
-                      value={selectedDate}
-                      onChange={(e) => setSelectedDate(e.target.value)}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-900 outline-none transition focus:border-[var(--tenant-primary)] focus:ring-2 focus:ring-[var(--tenant-primary-soft)]"
-                    />
-                  </label>
-                </div>
-
-                <div className="rounded-xl border border-zinc-200/90 bg-[var(--tenant-primary-soft)]/25 p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-zinc-500">Próxima cita</p>
-                    {nextAppointment ? <span className="h-1.5 w-1.5 rounded-full bg-[var(--tenant-primary)]" /> : null}
+          )}
+        </div>
+      ) : (
+        /* Vista de Agenda Semanal */
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-6">
+          {WEEK_DAYS.map((day) => {
+            const itemsForDay = currentAppointments.filter(
+              (item) => item.day === day.key,
+            );
+            return (
+              <Card key={day.key} className="flex flex-col">
+                <CardHeader className="px-3.5 py-3">
+                  <div>
+                    <CardTitle className="text-xs font-bold uppercase tracking-wide text-slate-800">
+                      {day.shortLabel} {day.dateNumber}
+                    </CardTitle>
+                    <CardDescription className="text-[11px]">
+                      {itemsForDay.length}{" "}
+                      {itemsForDay.length === 1
+                        ? appointmentLabel.toLowerCase()
+                        : appointmentsLabel.toLowerCase()}
+                    </CardDescription>
                   </div>
-                  {nextAppointment ? (
+                  {canCreateAppointment ? (
                     <button
                       type="button"
-                      onClick={() => { setSelectedDate(nextAppointment.date); setStatusFilter("all"); }}
-                      className="mt-2 block w-full rounded-lg text-left transition-colors hover:bg-white/60"
+                      onClick={() => openCreateModal(day.key)}
+                      title={`Nueva ${appointmentLabel} el ${day.fullLabel}`}
+                      className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
                     >
-                      <p className="truncate text-sm font-semibold text-zinc-900">{nextAppointment.customerName}</p>
-                      <p className="mt-0.5 text-xs tabular-nums text-zinc-700">
-                        {nextAppointment.start} – {nextAppointment.end}
-                        <span className="mx-1.5 text-zinc-300">·</span>
-                        <span className="tabular-nums text-zinc-500">{formatDate(nextAppointment.date)}</span>
-                      </p>
-                      <p className="mt-1 truncate text-xs text-zinc-500">{nextAppointment.serviceName}</p>
+                      <Plus className="h-4 w-4" />
                     </button>
-                  ) : (
-                    <p className="mt-2 text-sm text-zinc-500">No hay citas próximas activas.</p>
-                  )}
-                </div>
-              </div>
+                  ) : null}
+                </CardHeader>
 
-              <div className="rounded-xl border border-zinc-200/90 bg-white">
-                <div className="flex items-center justify-between gap-3 border-b border-zinc-100 px-4 py-3">
-                  <div>
-                    <p className="text-sm font-semibold text-zinc-900">{formatDate(selectedDate)}</p>
-                    <p className="text-xs text-zinc-500">
-                      <span className="tabular-nums">{dayItems.length}</span> {dayItems.length === 1 ? "cita" : "citas"}
+                <CardContent className="flex-1 space-y-2.5 p-3">
+                  {itemsForDay.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-slate-400">
+                      Sin turnos
                     </p>
-                  </div>
-                  <Button size="sm" variant="outline" onClick={() => openModal(selectedDate)} leftIcon={<CalendarPlus className="h-3.5 w-3.5" />}>
-                    Agendar aquí
-                  </Button>
-                </div>
-                <div className="space-y-2 p-3">
-                  {dayItems.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-zinc-200 bg-zinc-50/50 px-4 py-10 text-center">
-                      <p className="text-sm font-medium text-zinc-700">Sin citas para este día</p>
-                      <p className="mt-1 text-xs text-zinc-500">Cambia la fecha o agenda una nueva {appointmentLabel.toLowerCase()}.</p>
-                    </div>
                   ) : (
-                    dayItems.map((item) => {
-                      const isNext = nextAppointment?.id === item.id;
+                    itemsForDay.map((appointment) => {
+                      const statusInfo = STATUS_META[appointment.status];
                       return (
                         <div
-                          key={item.id}
-                          className={cn(
-                            "rounded-lg border border-zinc-200/90 border-l-4 bg-white px-3 py-2.5 transition-all hover:border-zinc-300 hover:bg-zinc-50/40",
-                            statusAccent(item.status),
-                            isNext && "bg-[var(--tenant-primary-soft)]/10 ring-1 ring-[var(--tenant-primary)]/15",
-                          )}
+                          key={appointment.id}
+                          className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 text-xs transition hover:border-slate-300 hover:bg-white"
                         >
-                          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                                <span className="text-sm font-semibold tabular-nums text-zinc-900">{item.start} – {item.end}</span>
-                                <span className="truncate text-sm font-medium text-zinc-800">{item.customerName}</span>
-                                <span className="text-zinc-300">·</span>
-                                <span className="truncate text-sm text-zinc-600">{item.serviceName}</span>
-                                <Badge tone={STATUS_TONE[item.status]} dot>{APPOINTMENT_STATUS_LABELS[item.status]}</Badge>
-                                {isNext ? <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--tenant-primary)]">Próxima</span> : null}
-                              </div>
-                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-zinc-500">
-                                <span className="inline-flex items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 text-zinc-600">
-                                  <span className="font-medium text-zinc-500">{professionalLabel}:</span> {item.professionalName}
-                                </span>
-                                {(() => {
-                                  const name = item.professionalName.trim().toLocaleUpperCase("es-MX");
-                                  const av = staffAvailability.find((s) => s.name.trim().toLocaleUpperCase("es-MX") === name) ?? null;
-                                  if (!av) return null;
-                                  const issue = getAvailabilityIssue(av, item.date, item.start, item.end);
-                                  const label = av.status === "available" && !issue ? "Disponible" : av.status === "break" ? "Descanso" : av.status === "off" ? "No disponible" : "Fuera de horario";
-                                  const cls = av.status === "available" && !issue
-                                    ? "bg-emerald-50 text-emerald-700 border-emerald-100"
-                                    : av.status === "break"
-                                      ? "bg-amber-50 text-amber-700 border-amber-100"
-                                      : "bg-rose-50 text-rose-700 border-rose-100";
-                                  return <span className={cn("inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium", cls)}>{label}</span>;
-                                })()}
-                                <span className="tabular-nums text-zinc-400">{minutesToLabel(durationMinutes(item))}</span>
-                                {item.note ? <span className="truncate text-zinc-400">· {item.note}</span> : null}
-                              </div>
-                            </div>
-                            <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:justify-end">
-                              {item.status === "pending" ? (
-                                <button type="button" onClick={() => setStatus(item.id, "confirmed")} className="rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 transition-all hover:border-zinc-300 hover:bg-zinc-50">
-                                  Confirmar
-                                </button>
-                              ) : null}
-                              {item.status === "confirmed" || item.status === "pending" ? (
-                                <button type="button" onClick={() => setStatus(item.id, "completed")} className="rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 transition-all hover:border-zinc-300 hover:bg-zinc-50">
-                                  Completar
-                                </button>
-                              ) : null}
-                              {item.status !== "cancelled" && item.status !== "completed" ? (
-                                <button type="button" onClick={() => setStatus(item.id, "cancelled")} className="rounded-md border border-transparent px-2 py-1 text-[11px] font-medium text-zinc-500 transition-all hover:bg-zinc-100 hover:text-zinc-700">
-                                  Cancelar
-                                </button>
-                              ) : null}
-                            </div>
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-bold text-slate-900">
+                              {appointment.time}
+                            </span>
+                            <Badge
+                              tone={statusInfo.tone}
+                              className={cn(
+                                "px-2 py-0 text-[10px]",
+                                statusInfo.pillClass,
+                              )}
+                            >
+                              {statusInfo.label}
+                            </Badge>
                           </div>
+
+                          <p className="font-semibold text-slate-800">
+                            {appointment.customerName}
+                          </p>
+
+                          <div className="flex items-center gap-1 text-[11px] font-medium text-slate-700">
+                            {renderBusinessItemIcon(tenant?.business_type)}
+                            <span className="truncate">
+                              {appointment.itemDetail}
+                            </span>
+                          </div>
+
+                          <p className="truncate text-[11px] text-slate-500">
+                            {appointment.serviceName}
+                          </p>
+
+                          <p className="truncate border-t border-slate-200/60 pt-1 text-[11px] text-slate-500">
+                            {professionalLabel}: {appointment.professionalName}
+                          </p>
                         </div>
                       );
                     })
                   )}
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="overflow-x-auto rounded-xl border border-zinc-200/90">
-              <table className="w-full min-w-[760px] border-collapse text-sm">
-                <thead>
-                  <tr className="border-b border-zinc-200 bg-zinc-50/80 text-left">
-                    <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Hora</th>
-                    <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">{customerLabel}</th>
-                    <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">{serviceLabel}</th>
-                    <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">{professionalLabel}</th>
-                    <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Estado</th>
-                    <th className="px-4 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Acciones</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sorted.map((item) => {
-                    const isNext = nextAppointment?.id === item.id;
-                    return (
-                      <tr key={item.id} className={cn("border-b border-zinc-100 bg-white last:border-0 transition-colors hover:bg-zinc-50/70", isNext && "bg-[var(--tenant-primary-soft)]/10")}>
-                        <td className="px-4 py-3 align-top">
-                          <p className="font-medium tabular-nums text-zinc-900">{item.start} – {item.end}</p>
-                          <p className="mt-0.5 text-xs tabular-nums text-zinc-500">{formatDate(item.date)}</p>
-                        </td>
-                        <td className="px-4 py-3 align-top font-medium text-zinc-900">{item.customerName}</td>
-                        <td className="px-4 py-3 align-top text-zinc-700">
-                          <p>{item.serviceName}</p>
-                          <p className="mt-0.5 text-[11px] tabular-nums text-zinc-400">{minutesToLabel(durationMinutes(item))}</p>
-                        </td>
-                        <td className="px-4 py-3 align-top text-zinc-700">{item.professionalName}</td>
-                        <td className="px-4 py-3 align-top">
-                          <div className="flex items-center gap-2">
-                            <Badge tone={STATUS_TONE[item.status]} dot>{APPOINTMENT_STATUS_LABELS[item.status]}</Badge>
-                            {isNext ? <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--tenant-primary)]">Próxima</span> : null}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 align-top">
-                          <div className="flex justify-end gap-1.5">
-                            {item.status === "pending" ? (
-                              <button type="button" onClick={() => setStatus(item.id, "confirmed")} className="rounded-md border border-zinc-200 px-2 py-1 text-[11px] font-medium text-zinc-700 transition-all hover:border-zinc-300 hover:bg-zinc-50">Confirmar</button>
-                            ) : null}
-                            {item.status === "confirmed" || item.status === "pending" ? (
-                              <button type="button" onClick={() => setStatus(item.id, "completed")} className="rounded-md border border-zinc-200 px-2 py-1 text-[11px] font-medium text-zinc-700 transition-all hover:border-zinc-300 hover:bg-zinc-50">Completar</button>
-                            ) : null}
-                            {item.status !== "cancelled" && item.status !== "completed" ? (
-                              <button type="button" onClick={() => setStatus(item.id, "cancelled")} className="rounded-md border border-transparent px-2 py-1 text-[11px] font-medium text-zinc-500 transition-all hover:bg-zinc-100 hover:text-zinc-700">Cancelar</button>
-                            ) : null}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {isLoading ? (
-                    <tr><td colSpan={6} className="px-4 py-10 text-center text-sm text-zinc-500">Cargando {appointmentsLabel.toLowerCase()}...</td></tr>
-                  ) : sorted.length === 0 ? (
-                    <tr><td colSpan={6} className="px-4 py-10 text-center text-sm text-zinc-500">No hay {appointmentsLabel.toLowerCase()} para este filtro.</td></tr>
-                  ) : null}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+                </CardContent>
+              </Card>
+            );
+          })}
+        </div>
+      )}
 
+      {/* Modal para agregar nueva cita/reserva al estado local */}
       <Modal
-        open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        title={`Nueva ${appointmentLabel.toLowerCase()}`}
-        description={`Registra una ${appointmentLabel.toLowerCase()}. La hora de término se calcula automáticamente según la duración del ${serviceLabel.toLowerCase()}.`}
-        size="lg"
-        footer={<><Button variant="outline" onClick={() => setModalOpen(false)}>Cancelar</Button><Button onClick={handleCreate}>Guardar</Button></>}
+        open={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title={`Nueva ${appointmentLabel}`}
+        description={`Registra una ${appointmentLabel.toLowerCase()} en la agenda de ${tenant?.name ?? "este negocio"}.`}
+        size="md"
+        footer={
+          <>
+            <Button
+              variant="outline"
+              type="button"
+              onClick={() => setIsModalOpen(false)}
+            >
+              Cancelar
+            </Button>
+            <Button type="submit" form="new-appointment-form">
+              Guardar {appointmentLabel}
+            </Button>
+          </>
+        }
       >
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Input label="Fecha" type="date" min={todayLocalIso()} value={form.date} onChange={(e) => setForm((p) => ({ ...p, date: e.target.value }))} error={errors.date} />
-          <Input label={customerLabel} value={form.customerName} onChange={(e) => setForm((p) => ({ ...p, customerName: toUpperText(e.target.value) }))} placeholder={`NOMBRE DEL ${customerLabel.toUpperCase()}`} error={errors.customerName} />
-          <div className="sm:col-span-2">
-            <label className="block">
-              <span className="mb-1.5 block text-sm font-medium text-zinc-700">{serviceLabel}</span>
-              <select
-                value={form.serviceId}
-                onChange={(e) => handleServiceChange(e.target.value)}
-                className={cn(
-                  "h-10 w-full rounded-xl border bg-white px-3 text-sm text-zinc-900 shadow-sm outline-none transition",
-                  "focus:border-[var(--tenant-primary)] focus:ring-2 focus:ring-[var(--tenant-primary-soft)]",
-                  errors.serviceId ? "border-rose-300" : "border-zinc-200",
-                )}
-                aria-invalid={Boolean(errors.serviceId)}
+        <form
+          id="new-appointment-form"
+          onSubmit={handleCreateAppointment}
+          className="space-y-4"
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="appointment-day"
+                className="mb-1.5 block text-sm font-medium text-slate-700"
               >
-                <option value="">SELECCIONA UN {serviceLabel.toUpperCase()}</option>
-                {serviceOptions.map((option) => (
-                  <option key={option.id} value={option.id}>
-                    {option.name} · {minutesToLabel(option.durationMin)}
-                    {typeof option.priceMxn === "number" ? ` · ${formatCurrency(option.priceMxn)}` : ""}
+                Día de la semana <span className="text-gray-500">*</span>
+              </label>
+              <select
+                id="appointment-day"
+                value={formDay}
+                onChange={(event) =>
+                  setFormDay(event.target.value as WeekDayKey)
+                }
+                className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 shadow-sm outline-none focus:border-gray-500 focus:ring-2 focus:ring-gray-200"
+              >
+                {WEEK_DAYS.map((day) => (
+                  <option key={day.key} value={day.key}>
+                    {day.fullLabel}
                   </option>
                 ))}
               </select>
-              {errors.serviceId ? <p className="mt-1.5 text-xs text-rose-600">{errors.serviceId}</p> : null}
-            </label>
-          </div>
-          <Input label="Hora inicio" type="time" value={form.start} onChange={(e) => handleStartChange(e.target.value)} error={errors.start} />
-          <Input label="Hora término (estimada)" type="time" value={form.end} onChange={(e) => setForm((p) => ({ ...p, end: e.target.value }))} error={errors.end} hint={`Duración aplicada: ${minutesToLabel(form.durationMin || 30)}.`} />
-          <div>
+            </div>
+
             <Input
-              label={professionalLabel}
-              value={form.professionalName}
-              onChange={(e) => setForm((p) => ({ ...p, professionalName: toUpperText(e.target.value) }))}
-              placeholder={`NOMBRE DEL ${professionalLabel.toUpperCase()}`}
-              list="professionals-availability-list"
+              label="Horario"
+              type="time"
+              required
+              value={formTime}
+              onChange={(event) => setFormTime(event.target.value)}
             />
-            <datalist id="professionals-availability-list">
-              {professionalOptions.map((name) => <option key={name} value={name} />)}
-            </datalist>
-            {selectedProfessionalAvailability ? (
-              <p className="mt-1.5 text-[11px] text-zinc-500">
-                Disponibilidad: <span className={cn("font-medium", selectedProfessionalAvailability.status === "available" ? "text-emerald-700" : selectedProfessionalAvailability.status === "break" ? "text-amber-700" : "text-zinc-700")}>
-                  {selectedProfessionalAvailability.status === "available" ? "DISPONIBLE" : selectedProfessionalAvailability.status === "break" ? "DESCANSANDO" : "NO DISPONIBLE"}
-                </span>
-                <span className="mx-1.5 text-zinc-300">·</span>
-                <span className="tabular-nums">{selectedProfessionalAvailability.start}–{selectedProfessionalAvailability.end}</span>
-              </p>
-            ) : (
-              <p className="mt-1.5 text-[11px] text-zinc-400">Sin registro de disponibilidad para este nombre.</p>
-            )}
           </div>
-          <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 px-3 py-2.5">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">Resumen de horario</p>
-            <p className="mt-1 text-sm text-zinc-800"><span className="tabular-nums font-semibold">{form.start || "--:--"}</span><span className="mx-2 text-zinc-400">→</span><span className="tabular-nums font-semibold">{form.end || "--:--"}</span><span className="ml-2 text-zinc-500">({minutesToLabel(form.durationMin || 30)})</span></p>
-            {availabilityIssue ? (
-              <div className={cn("mt-2 flex items-start gap-2 rounded-lg border px-2.5 py-2 text-[11px]", availabilityIssue.tone === "off" ? "border-rose-200 bg-rose-50 text-rose-700" : "border-amber-200 bg-amber-50 text-amber-800")}>
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>{availabilityIssue.message} Puedes ajustar el horario o elegir otro {professionalLabel.toLowerCase()}.</span>
-              </div>
-            ) : selectedProfessionalAvailability ? (
-              <p className="mt-2 text-[11px] text-emerald-700">Horario dentro de la disponibilidad registrada.</p>
-            ) : null}
+
+          <Input
+            label={`Nombre del ${customerLabel}`}
+            placeholder={catalog.customerPlaceholder}
+            required
+            value={formCustomer}
+            onChange={(event) => setFormCustomer(event.target.value)}
+          />
+
+          <Input
+            label={itemLabel}
+            placeholder={catalog.itemPlaceholder}
+            required
+            value={formItemDetail}
+            onChange={(event) => setFormItemDetail(event.target.value)}
+          />
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="appointment-service"
+                className="mb-1.5 block text-sm font-medium text-slate-700"
+              >
+                {serviceLabel} <span className="text-gray-500">*</span>
+              </label>
+              <select
+                id="appointment-service"
+                value={formService}
+                onChange={(event) => setFormService(event.target.value)}
+                className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 shadow-sm outline-none focus:border-gray-500 focus:ring-2 focus:ring-gray-200"
+              >
+                {catalog.services.map((service) => (
+                  <option key={service} value={service}>
+                    {service}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="appointment-professional"
+                className="mb-1.5 block text-sm font-medium text-slate-700"
+              >
+                {professionalLabel} <span className="text-gray-500">*</span>
+              </label>
+              <select
+                id="appointment-professional"
+                value={formProfessional}
+                onChange={(event) => setFormProfessional(event.target.value)}
+                className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 shadow-sm outline-none focus:border-gray-500 focus:ring-2 focus:ring-gray-200"
+              >
+                {catalog.professionals.map((professional) => (
+                  <option key={professional} value={professional}>
+                    {professional}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-          <div className="sm:col-span-2">
-            <Input label="Nota (opcional)" value={form.note} onChange={(e) => setForm((p) => ({ ...p, note: toUpperText(e.target.value) }))} placeholder="DETALLE ÚTIL PARA LA ATENCIÓN" />
-          </div>
-        </div>
+
+          {canManageStatus ? (
+            <div>
+              <label
+                htmlFor="appointment-status"
+                className="mb-1.5 block text-sm font-medium text-slate-700"
+              >
+                Estado inicial
+              </label>
+              <select
+                id="appointment-status"
+                value={formStatus}
+                onChange={(event) =>
+                  setFormStatus(event.target.value as AppointmentStatus)
+                }
+                className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 shadow-sm outline-none focus:border-gray-500 focus:ring-2 focus:ring-gray-200"
+              >
+                <option value="pending">Pendiente</option>
+                <option value="confirmed">Confirmada</option>
+                <option value="completed">Completada</option>
+              </select>
+            </div>
+          ) : null}
+
+          <Input
+            label="Notas adicionales (opcional)"
+            placeholder="Indicaciones especiales..."
+            value={formNotes}
+            onChange={(event) => setFormNotes(event.target.value)}
+          />
+
+          {formError ? (
+            <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+              {formError}
+            </p>
+          ) : null}
+        </form>
       </Modal>
     </div>
   );
 }
+export default AppointmentsView;
