@@ -18,6 +18,7 @@ import { TenantNotFoundError } from "@/utils/errors";
 import {
   applyTenantTheme,
   isAuthRoute,
+  isPlatformRoute,
   isPublicRoute,
   resolveTenantId,
   sessionBelongsToTenant,
@@ -43,8 +44,11 @@ export function TenantProvider({ children }: { children: ReactNode }) {
   const { session, hydrateSession, canHydrateFromBootstrap } = useAuth();
   const tenantId =
     resolveTenantId(location) || APP_ENV.defaultTenant || null;
-  // En login y en las páginas públicas no se carga el bootstrap.
-  const isAuthPage = isAuthRoute(location.pathname) || isPublicRoute(location.pathname);
+  // En login, páginas públicas y la consola de plataforma no se carga el bootstrap.
+  const isAuthPage =
+    isAuthRoute(location.pathname) ||
+    isPublicRoute(location.pathname) ||
+    isPlatformRoute(location.pathname);
 
   const bootstrapQuery = useQuery<BootstrapResponse, Error>({
     queryKey: ["tenant-bootstrap", tenantId],

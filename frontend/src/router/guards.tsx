@@ -4,6 +4,7 @@ import { ErrorState } from "@/components/feedback/ErrorState";
 import { TenantNotFound } from "@/components/feedback/TenantNotFound";
 import { SkeletonLoader } from "@/components/ui/SkeletonLoader";
 import { useTenant } from "@/hooks/useTenant";
+import { usePlatformAuth } from "@/hooks/usePlatformAuth";
 import { TenantNotFoundError } from "@/utils/errors";
 import { getTenantSlug } from "@/utils/tenant";
 
@@ -47,6 +48,17 @@ export function RequireAuth({ children }: { children: ReactNode }) {
       : "/login";
 
     return <Navigate to={target} replace />;
+  }
+
+  return <>{children}</>;
+}
+
+/** La consola de superadmin tiene su propia sesión: no usa el login ni el token del negocio. */
+export function RequirePlatformAuth({ children }: { children: ReactNode }) {
+  const { isAuthenticated } = usePlatformAuth();
+
+  if (!isAuthenticated) {
+    return <Navigate to="/platform/login" replace />;
   }
 
   return <>{children}</>;

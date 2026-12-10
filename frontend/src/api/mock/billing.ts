@@ -14,6 +14,7 @@ import { ApiError } from "@/utils/errors";
 import { todayInZone } from "@/utils/timezone";
 import { toBillingSummary } from "@/api/adapters/billing";
 import { getMockAppointment, listMockAppointments } from "./appointments";
+import { adjustMockOrderPaid, getMockOrder } from "./orders";
 
 const PAGE_SIZE = 20;
 const stores = new Map<string, PaymentRecord[]>();
@@ -45,6 +46,17 @@ function seed(tenantId: string): PaymentRecord[] {
     records.push({
       id: `p${records.length + 1}`, appointmentId: second.id, amountMxn: second.priceMxn ?? 0, method: "cash", status: "cancelled",
       cancelReason: "SE REGISTRÓ DOS VECES", createdAt: at(second.start),
+    });
+  }
+  if (tenantId === "taller-mecanico") {
+    // Cobros de ejemplo de las órdenes sembradas en `mock/orders.ts`.
+    records.push({
+      id: `p${records.length + 1}`, orderId: "o4", amountMxn: 1700, method: "cash", status: "paid",
+      paidAt: "2026-11-20T12:00:00-06:00", createdAt: "2026-11-20T12:00:00-06:00",
+    });
+    records.push({
+      id: `p${records.length + 1}`, orderId: "o2", amountMxn: 800, method: "transfer", status: "pending",
+      createdAt: "2026-12-05T12:00:00-06:00",
     });
   }
   return records.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -93,15 +105,40 @@ export function getMockBalance(tenantId: string, appointmentId: string): Appoint
 }
 
 export function createMockPayment(tenantId: string, input: PaymentInput): PaymentRecord {
-  const appointment = getMockAppointment(tenantId, input.appointmentId);
-  if (!appointment) throw notFound();
   if (!Number.isInteger(input.amountMxn) || input.amountMxn < 1) {
     throw new ApiError("Revisa los datos marcados e intenta de nuevo.", 422, "VALIDACION_FALLIDA", { montoMxn: "El monto debe ser de al menos $1." });
   }
+  if (input.orderId) {
+    const order = getMockOrder(tenantId, input.orderId);
+    if (order.status === "cancelado") {
+      throw new ApiError("No se puede cobrar una orden cancelada.", 409, "CONFLICTO");
+    }
+    const { availableMxn } = getMockOrderBalance(tenantId, input.orderId);
+    if (input.amountMxn > availableMxn) {
+      throw new ApiError(`El cobro supera lo que falta por pagar ($${availableMxn}).`, 409, "SALDO_EXCEDIDO");
+    }
+    sequence += 1;
+    const now = new Date().toISOString();
+    const record: PaymentRecord = {
+      id: `p${sequence}`,
+      orderId: input.orderId,
+      amountMxn: input.amountMxn,
+      method: input.method,
+      status: input.status,
+      ...(input.status === "paid" ? { paidAt: now } : {}),
+      createdAt: now,
+    };
+    store(tenantId).unshift(record);
+    if (input.status === "paid") adjustMockOrderPaid(tenantId, input.orderId, input.amountMxn);
+    return copy(record);
+  }
+
+  const appointment = getMockAppointment(tenantId, input.appointmentId ?? "");
+  if (!appointment) throw notFound();
   if (appointment.status === "cancelled") {
     throw new ApiError("No se puede cobrar una cita cancelada.", 409, "CONFLICTO");
   }
-  const { availableMxn } = getMockBalance(tenantId, input.appointmentId);
+  const { availableMxn } = getMockBalance(tenantId, appointment.id);
   if (input.amountMxn > availableMxn) {
     throw new ApiError(`El cobro supera lo que falta por pagar ($${availableMxn}).`, 409, "SALDO_EXCEDIDO");
   }
@@ -109,7 +146,7 @@ export function createMockPayment(tenantId: string, input: PaymentInput): Paymen
   const now = new Date().toISOString();
   const record: PaymentRecord = {
     id: `p${sequence}`,
-    appointmentId: input.appointmentId,
+    appointmentId: appointment.id,
     amountMxn: input.amountMxn,
     method: input.method,
     status: input.status,
@@ -126,6 +163,7 @@ export function markMockPaymentPaid(tenantId: string, id: string): PaymentRecord
   if (item.status !== "pending") throw invalidTransition();
   item.status = "paid";
   item.paidAt = new Date().toISOString();
+  if (item.orderId) adjustMockOrderPaid(tenantId, item.orderId, item.amountMxn);
   return copy(item);
 }
 
@@ -137,9 +175,31 @@ export function cancelMockPayment(tenantId: string, id: string, reason: string):
     throw new ApiError("Revisa los datos marcados e intenta de nuevo.", 422, "VALIDACION_FALLIDA", { motivo: "Escribe un motivo de al menos 3 letras." });
   }
   if (item.status === "cancelled") throw invalidTransition();
+  const wasPaid = item.status === "paid";
   item.status = "cancelled";
   item.cancelReason = motivo;
+  if (wasPaid && item.orderId) adjustMockOrderPaid(tenantId, item.orderId, -item.amountMxn);
   return copy(item);
+}
+
+/** Cobros de una orden, más recientes primero (como `listarCobros?ordenId=`). */
+export function listMockOrderPayments(tenantId: string, orderId: string): PaymentRecord[] {
+  return store(tenantId).filter((p) => p.orderId === orderId).map(copy);
+}
+
+/** Saldo de una orden: pagado = total − saldo; pendiente de los cobros activos; disponible = total − pagado − pendiente. */
+export function getMockOrderBalance(tenantId: string, orderId: string): AppointmentBalance {
+  const order = getMockOrder(tenantId, orderId);
+  const active = listMockOrderPayments(tenantId, orderId).filter((p) => p.status !== "cancelled");
+  const paid = order.totalMxn - order.balanceMxn;
+  const pending = active.filter((p) => p.status === "pending").reduce((sum, p) => sum + p.amountMxn, 0);
+  return {
+    totalMxn: order.totalMxn,
+    paidMxn: paid,
+    pendingMxn: pending,
+    balanceMxn: order.balanceMxn,
+    availableMxn: Math.max(0, order.totalMxn - paid - pending),
+  };
 }
 
 export function getMockBillingSummary(tenantId: string): BillingSummary {

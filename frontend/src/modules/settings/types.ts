@@ -1,6 +1,6 @@
 // Configuración del negocio (spec 007): lo que el dueño ajusta sin ayuda técnica.
 
-/** Módulos del catálogo del backend. `vehicles` y `orders` aún no tienen pantalla en el front. */
+/** Módulos del catálogo del backend. `vehicles` y `orders` tienen pantalla propia en el front. */
 export type BusinessModule =
   | "appointments"
   | "customers"
@@ -22,8 +22,8 @@ export const MODULE_INFO: Record<BusinessModule, { label: string; description: s
   staff: { label: "Equipo", description: "Disponibilidad, horarios, QR y accesos.", hasScreen: true },
   billing: { label: "Caja", description: "Cobros, anticipos y saldos.", hasScreen: true },
   pets: { label: "Mascotas", description: "Expediente, vacunas y notas clínicas.", hasScreen: true },
-  vehicles: { label: "Vehículos", description: "Vehículos de cada propietario.", hasScreen: false },
-  orders: { label: "Órdenes de trabajo", description: "Refacciones, mano de obra, anticipo y saldo.", hasScreen: false },
+  vehicles: { label: "Vehículos", description: "Vehículos de cada propietario.", hasScreen: true },
+  orders: { label: "Órdenes de trabajo", description: "Refacciones, mano de obra, anticipo y saldo.", hasScreen: true },
 };
 
 /** Vocabulario editable (siempre en singular). `subject` solo existe en los giros que atienden algo distinto del cliente. */

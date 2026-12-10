@@ -50,7 +50,7 @@ Los comandos de esta guía son para **Git Bash** (viene con Git para Windows), m
 
 ## 1. Crear datos reales
 
-El front todavía no tiene pantallas para crear negocios ni usuarios. Esos dos pasos se hacen con `curl`. Todo lo demás se captura desde el dashboard, y eso ya es parte de la prueba.
+El front no crea usuarios de plataforma ni negocios desde el dashboard del negocio. Los negocios se dan de alta desde la consola `/platform` (o con `curl`, como aquí); los accesos del equipo, desde el dashboard ("Disponibilidad → Accesos"). Todo lo demás se captura desde el dashboard, y eso ya es parte de la prueba.
 
 ### 1.1 Variables
 
@@ -69,6 +69,8 @@ PT=$(curl -s -X POST $API/platform/auth/login \
   -d "{\"usuario\":\"superadmin\",\"password\":\"$PLATFORM_PASS\"}" | token)
 echo $PT   # debe imprimir un token largo (eyJ...)
 ```
+
+Los mismos pasos 1.3 y 1.4 se pueden hacer desde la consola del front en http://localhost:5173/platform (login y "Dar de alta negocio"). El `curl` sigue sirviendo para preparar datos sin abrir el navegador.
 
 ### 1.3 Crear dos negocios
 
@@ -386,16 +388,47 @@ Antes: en **Tutores** registra a SOFÍA (`55 2222 3333`) y a DIEGO (`55 4444 555
 | 9.18 | En Tutores, abre a SOFÍA | Abajo sale "Mascotas" con LUNA. "Abrir en Mascotas" lleva a la lista filtrada por ella; "Registrar mascota" ya la trae como tutora. |
 | 9.19 | Como staff de la vet (si creaste uno en Accesos) | Ve Mascotas y puede registrar, editar, cambiar tutores y agregar al expediente, pero **no** dar de baja ni reactivar. |
 
+### 2.10 Taller (en un negocio con giro `taller`, como admin)
+
+Crea `taller-prueba` como en 1.3 (giro `taller`), entra a su dashboard y registra un propietario en Clientes antes de empezar.
+
+| # | Haz esto | Debe pasar |
+|---|---|---|
+| 10.1 | Revisa el menú | Aparecen **Vehículos** y **Órdenes de trabajo** (no aparece "Mascotas"). |
+| 10.2 | Vehículos sin datos → "Registrar vehículo" sin placas ni propietario | Errores en los campos obligatorios; no se guarda. |
+| 10.3 | Placas `abc 123`, marca, modelo y año `2020` | Se guardan como `ABC123`. Repetir las mismas placas en otro vehículo → error de placas duplicadas. |
+| 10.4 | Año `1800` o `2200` | Error de año fuera de rango. |
+| 10.5 | Órdenes → "Nueva orden": elige el vehículo y guarda | Nace en **Recibido** con total $0. |
+| 10.6 | En `Recibido`, agrega una refacción y una mano de obra | Se suman al total. |
+| 10.7 | Avanza de una etapa a la vez hasta **En reparación**; intenta agregar otra línea | Cada paso avanza una sola etapa y, en `En reparación`, la cotización queda congelada (agregar línea → error). |
+| 10.8 | Registra un anticipo desde "Cobros" de la orden y avanza hasta **Listo**; intenta entregar | En `Listo → Entregado` con saldo pide autorización (solo admin) y motivo; sin ella la API rechaza la entrega. |
+| 10.9 | En otra orden, con un cobro activo, cancela | Error: primero hay que anular el cobro. Cancelar sin cobros pide motivo y deja la orden cancelada. |
+| 10.10 | Como staff | Ve vehículos y órdenes y puede avanzar etapas, pero **no** dar de baja/reactivar vehículos ni autorizar una entrega con saldo. |
+
+### 2.11 Consola de superadmin
+
+| # | Haz esto | Debe pasar |
+|---|---|---|
+| 11.1 | Abre `/platform` sin sesión | Redirige a `/platform/login`; no pide la sesión de ningún negocio. |
+| 11.2 | Entra con un usuario o contraseña incorrectos | "Usuario o contraseña incorrectos."; no entra. |
+| 11.3 | Entra con el superadmin del backend | Se abre la lista de negocios con su giro, zona, anticipación y estado. |
+| 11.4 | Recarga `/platform` | La sesión sigue (vive en `sessionStorage` de esa pestaña). En otra pestaña se pide login. |
+| 11.5 | Busca por nombre, slug o giro; filtra Activos/Suspendidos | La lista y el contador cambian. Sin coincidencias muestra el mensaje de vacío. |
+| 11.6 | "Dar de alta negocio" con un slug repetido | Error en el campo del slug ("Ya existe un negocio con esa dirección"). |
+| 11.7 | Alta con slug `Vet-Luna` | Se guarda como `vet-luna`; el negocio aparece activo y su admin ya puede entrar en `/t/vet-luna`. |
+| 11.8 | Edita el negocio | El slug está bloqueado; solo cambian nombre, giro, zona horaria y anticipación. |
+| 11.9 | Desactiva el negocio y abre `/t/<slug>` en otra pestaña | El negocio y sus enlaces dejan de funcionar; sus datos siguen ahí. Al reactivarlo vuelve a abrir. |
+| 11.10 | "Salir" y vuelve a `/platform` | Regresa al login de plataforma y la sesión de cualquier negocio no se toca. |
+
 ---
 
 ## 3. Lo que todavía **no** se prueba
 
-Estas funciones existen en el backend, pero aún no tienen pantalla. No son errores del front:
+Estas funciones quedan fuera de esta etapa. No son errores del front:
 
 - Envío automático del enlace por WhatsApp: "Enviar por WhatsApp" solo abre WhatsApp con el mensaje listo; lo manda quien lo abre.
-- Pantallas de taller (vehículos y órdenes).
-- Cobrar órdenes de taller.
-- Consola de superadmin (por eso los negocios se crean con `curl`).
+- Pasarela de pago: los cobros solo se registran.
+- Recordatorios automáticos de vacunas, reportes y multi-sucursal (fase 2).
 
 Las métricas de la caja son aproximadas: un cobro registrado hace más de 30 días y pagado hoy no cuenta en "Cobrado hoy". Ver `docs/api/README.md`.
 

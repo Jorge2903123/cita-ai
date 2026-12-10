@@ -1,0 +1,11 @@
+# Sesión local de WhatsApp Web (contiene credenciales; NUNCA subir al repo)
+.whatsapp_ia_session/
+.whatsapp_ia_state.json
+whatsapp_chat_qr.svg
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env

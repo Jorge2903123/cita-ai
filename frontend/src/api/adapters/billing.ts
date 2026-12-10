@@ -58,7 +58,7 @@ export function toPaymentPage(page: PaginaV1<CobroV1>): PaymentPage {
 
 export function toCobroBody(input: PaymentInput): CobroEntradaV1 {
   return {
-    citaId: Number(input.appointmentId),
+    ...(input.orderId ? { ordenId: Number(input.orderId) } : { citaId: Number(input.appointmentId) }),
     montoMxn: Math.round(input.amountMxn),
     metodo: toMetodoPago(input.method),
     estado: input.status === "pending" ? "pendiente" : "pagado",

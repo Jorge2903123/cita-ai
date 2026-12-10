@@ -263,9 +263,10 @@ export interface CobroV1 {
   actualizacion?: string;
 }
 
-/** `CobroEntrada`: exactamente uno de `citaId` u `ordenId`. El front solo cobra citas. */
+/** `CobroEntrada`: exactamente uno de `citaId` u `ordenId` (cita u orden de taller). */
 export interface CobroEntradaV1 {
-  citaId: number;
+  citaId?: number;
+  ordenId?: number;
   montoMxn: number;
   metodo: MetodoPagoV1;
   estado: "pendiente" | "pagado";
@@ -455,4 +456,157 @@ export interface NotaClinicaEntradaV1 {
   texto: string;
   visitaId?: number | null;
   corrigeNotaId?: number | null;
+}
+
+// ── taller (spec 011) ──
+
+/** `Vehiculo`: ficha del vehículo. Las placas vienen normalizadas (mayúsculas, sin espacios ni guiones). */
+export interface VehiculoV1 {
+  id: number;
+  /** Cliente propietario. */
+  clienteId: number;
+  marca: string;
+  modelo: string;
+  anio: number;
+  placas: string;
+  kilometraje?: number | null;
+  activo: boolean;
+  creacion?: string;
+  actualizacion?: string;
+}
+
+export interface VehiculoEntradaV1 {
+  clienteId: number;
+  marca: string;
+  modelo: string;
+  anio: number;
+  placas: string;
+  kilometraje?: number | null;
+}
+
+/** `VehiculoCambio`: parcial (al menos un campo); `kilometraje` en `null` se borra. */
+export interface VehiculoCambioV1 {
+  clienteId?: number;
+  marca?: string;
+  modelo?: string;
+  anio?: number;
+  placas?: string;
+  kilometraje?: number | null;
+}
+
+/** `EstadoOrden`: un paso a la vez; `entregado` y `cancelado` son finales. */
+export type EstadoOrdenV1 =
+  | "recibido"
+  | "diagnostico"
+  | "cotizado"
+  | "en_reparacion"
+  | "listo"
+  | "entregado"
+  | "cancelado";
+
+export type TipoLineaOrdenV1 = "refaccion" | "mano_de_obra";
+
+/** `OrdenLinea`: `activo: false` la quita del total sin borrarla. */
+export interface OrdenLineaV1 {
+  id: number;
+  tipo: TipoLineaOrdenV1;
+  descripcion: string;
+  cantidad: number;
+  precioUnitarioMxn: number;
+  activo: boolean;
+}
+
+/** `Orden`: líneas, total de las activas y saldo (`totalMxn − cobros pagados`). */
+export interface OrdenV1 {
+  id: number;
+  vehiculoId: number;
+  citaId?: number | null;
+  profesionalId?: number | null;
+  estado: EstadoOrdenV1;
+  lineas: OrdenLineaV1[];
+  totalMxn: number;
+  saldoMxn: number;
+  motivoCancelacion?: string | null;
+  entregaConSaldoAutorizadaPor?: number | null;
+  entregaConSaldoAutorizadaEn?: string | null;
+  creacion?: string;
+  actualizacion?: string;
+}
+
+export interface OrdenEntradaV1 {
+  vehiculoId: number;
+  citaId?: number | null;
+  profesionalId?: number | null;
+}
+
+export interface OrdenLineaEntradaV1 {
+  tipo: TipoLineaOrdenV1;
+  descripcion: string;
+  cantidad: number;
+  precioUnitarioMxn: number;
+}
+
+/** `OrdenLineaCambio`: parcial (al menos un campo). */
+export interface OrdenLineaCambioV1 {
+  descripcion?: string;
+  cantidad?: number;
+  precioUnitarioMxn?: number;
+  activo?: boolean;
+}
+
+export interface CambioEstadoOrdenV1 {
+  estado: EstadoOrdenV1;
+  motivo?: string | null;
+  autorizarEntregaConSaldo?: boolean;
+}
+
+// ── superadmin (spec 012) ──
+
+/** `POST /platform/auth/login` (operationId `loginPlataforma`): body. */
+export interface PlataformaLoginV1 {
+  usuario: string;
+  password: string;
+}
+
+/** `SesionPlataforma`: el JWT de plataforma y su vencimiento. */
+export interface PlataformaSesionV1 {
+  accessToken: string;
+  tokenType: "bearer";
+  expiresIn: number;
+}
+
+/** `Negocio`: datos públicos de un negocio, sin datos internos (usuarios, clientes, citas, cobros). */
+export interface NegocioV1 {
+  slug: string;
+  nombre: string;
+  giro: GiroV1;
+  zonaHoraria: string;
+  anticipacionCambiosMin: number;
+  activo: boolean;
+  creacion?: string;
+}
+
+export interface NegocioAdminEntradaV1 {
+  nombres: string;
+  apellidos: string;
+  correo: string;
+  password: string;
+}
+
+/** `NegocioAlta`: `admin` es el primer administrador real del negocio. */
+export interface NegocioAltaV1 {
+  slug: string;
+  nombre: string;
+  giro: GiroV1;
+  zonaHoraria?: string;
+  anticipacionCambiosMin?: number;
+  admin: NegocioAdminEntradaV1;
+}
+
+/** `NegocioCambio`: parcial (al menos un campo). El slug no se edita. */
+export interface NegocioCambioV1 {
+  nombre?: string;
+  giro?: GiroV1;
+  zonaHoraria?: string;
+  anticipacionCambiosMin?: number;
 }

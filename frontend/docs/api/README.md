@@ -51,7 +51,7 @@
 | `GET /configuracion` | `obtenerConfiguracion` | `src/api/settings.ts` | Pantalla `/configuracion` (entrada fija del menú, solo admin; el staff la lee por la URL). Trae los módulos obligatorios del giro. |
 | `PATCH /configuracion` | `actualizarConfiguracion` | `src/api/settings.ts` | Solo se manda lo que cambió (`tema` y `etiquetas` con las llaves cambiadas; `modulos` completo). Logo vacío → `logoUrl: null`. Quitar un obligatorio → 422 `MODULO_OBLIGATORIO`. Al guardar se vuelve a pedir el bootstrap (menú, tema, etiquetas, zona) y se invalidan agenda y caja. |
 | `GET /cobros` | `listarCobros` | `src/api/billing.ts` | Historial (20 por página, `estado` opcional, "Cargar más"), más recientes primero. También alimenta las métricas (ver abajo). Con `citaId`: cobros de una cita en su detalle (`listAppointmentPayments`, una página de 100). |
-| `POST /cobros` | `registrarCobro` | `src/api/billing.ts` | Siempre con `citaId` (el front no cobra órdenes todavía). Desde la caja (eligiendo la cita) o desde el detalle de la cita (ya ligada). Rebasar el saldo → 409 `SALDO_EXCEDIDO`; cita cancelada → 409 `CONFLICTO`. |
+| `POST /cobros` | `registrarCobro` | `src/api/billing.ts` | Exactamente uno de `citaId` u `ordenId`. Desde la caja (eligiendo la cita) o desde el detalle de la cita u orden (ya ligada). Rebasar el saldo → 409 `SALDO_EXCEDIDO`; cita u orden cancelada → 409 `CONFLICTO`. |
 | `POST /cobros/{id}/pagar` | `marcarCobroPagado` | `src/api/billing.ts` | Solo desde pendiente; si no → 409 `TRANSICION_INVALIDA`. |
 | `POST /cobros/{id}/anular` | `anularCobro` | `src/api/billing.ts` | `{motivo}` obligatorio (3 a 500). Desde pendiente o pagado; libera su monto. |
 | `GET /citas/{id}/saldo` | `saldoCita` | `src/api/billing.ts` | Total, pagado, pendiente y lo que aún se puede registrar, en el modal de registrar cobro y en "Pagos" del detalle (solo admin). |
@@ -75,6 +75,28 @@
 | `POST /mascotas/{id}/vacunas` | `registrarVacuna` | `src/api/pets.ts` | Nombre, fecha de aplicación (hoy por defecto), próxima dosis opcional (posterior; si no → 422 en `proximaDosis`) y visita opcional de la misma mascota. |
 | `GET /mascotas/{id}/notas` | `listarNotasClinicas` | `src/api/pets.ts` | Pestaña "Notas" (la más reciente arriba), con autor. Una nota corregida se ve atenuada con "Corregida"; la corrección dice qué nota corrige. |
 | `POST /mascotas/{id}/notas` | `agregarNotaClinica` | `src/api/pets.ts` | Solo agregar: no hay edición ni borrado (la API responde 405 a `PATCH`). "Corregir" abre una nota nueva con el texto original y `corrigeNotaId`; la original no cambia. |
+| `GET /vehiculos` | `listarVehiculos` | `src/api/vehicles.ts` | Pantalla "Vehículos" (`/vehicles`, etiqueta `sujeto`). Arreglo con activos y dados de baja, por marca y modelo; el filtro "Activos / Dados de baja / Todos" y la búsqueda (placas, modelo o propietario) son del front. Con `?clienteId=`: los de un propietario (detalle del cliente y `?cliente=` en la URL). |
+| `GET /vehiculos/{id}` | `obtenerVehiculo` | `src/api/vehicles.ts` | Refresca la ficha al abrirla (mientras llega se ve la fila de la lista). |
+| `POST /vehiculos` | `crearVehiculo` | `src/api/vehicles.ts` | Admin y staff. Propietario activo, marca, modelo, año (1900–2100), placas y kilometraje opcional. Las placas se normalizan en mayúsculas y sin espacios ni guiones; repetidas → 409 `PLACAS_DUPLICADAS`. |
+| `PATCH /vehiculos/{id}` | `actualizarVehiculo` | `src/api/vehicles.ts` | Solo lo que cambió; sin cambios no se llama. `kilometraje: null` lo borra. |
+| `POST /vehiculos/{id}/desactivar` | `desactivarVehiculo` | `src/api/vehicles.ts` | "Dar de baja", solo admin, con confirmación. Con una orden no final → 409 `CONFLICTO` (la API manda el mensaje). |
+| `POST /vehiculos/{id}/activar` | `activarVehiculo` | `src/api/vehicles.ts` | "Reactivar", solo admin. |
+| `GET /ordenes` | `listarOrdenes` | `src/api/orders.ts` | Pantalla "Órdenes de trabajo" (`/orders`). Arreglo más reciente primero; `estado` y `vehiculoId` filtran en la API (el front también busca por orden, placas o propietario). |
+| `GET /ordenes/{id}` | `obtenerOrden` | `src/api/orders.ts` | Refresca el detalle (mientras llega se ve la fila de la lista). |
+| `POST /ordenes` | `crearOrden` | `src/api/orders.ts` | Nace en `recibido`. Vehículo activo; cita opcional del mismo propietario; mecánico opcional activo. Vehículo dado de baja → 422. |
+| `POST /ordenes/{id}/estado` | `cambiarEstadoOrden` | `src/api/orders.ts` | Una etapa a la vez (`recibido → diagnostico → cotizado → en_reparacion → listo → entregado`); si no → 409 `TRANSICION_INVALIDA`. `cancelado` desde cualquier etapa no final y con `motivo`. `listo → entregado` con saldo → 409 `ENTREGA_CON_SALDO` salvo autorización del admin (`autorizarEntregaConSaldo`) con `motivo` (permiso `ordenes:entregar_con_saldo`). Cancelar con cobros activos → 409 `ORDEN_CON_COBROS`. |
+| `POST /ordenes/{id}/lineas` | `agregarLineaOrden` | `src/api/orders.ts` | Refacción o mano de obra. Solo entre `recibido` y `en_reparacion`; si no → 409 `COTIZACION_CONGELADA`. |
+| `PATCH /ordenes/{id}/lineas/{lineaId}` | `actualizarLineaOrden` | `src/api/orders.ts` | Cambio parcial. `activo: false` la quita del total sin borrarla. Dejar el total por debajo de los cobros → 409 `SALDO_EXCEDIDO`. |
+| `GET /ordenes/{id}/saldo` | `saldoOrden` | `src/api/billing.ts` | Total, pagado, pendiente y lo que aún se puede registrar, en el modal de cobro de la orden y en "Cobros" de su detalle (solo admin). |
+| `GET /cobros` con `ordenId` | `listarCobros` | `src/api/billing.ts` | Cobros de una orden en su detalle (`listOrderPayments`, una página de 100). |
+| `POST /platform/auth/login` | `loginPlataforma` | `src/api/platform.ts` | Consola `/platform`, con token propio (`bearerPlataforma`). 401 `CREDENCIALES_INVALIDAS` para cualquier fallo; 429 por intentos. No usa el login del negocio. |
+| `POST /platform/auth/logout` | `logoutPlataforma` | `src/api/platform.ts` | "Salir" de la consola. Si falla, la sesión local de plataforma se cierra igual. |
+| `GET /platform/negocios` | `listarNegocios` | `src/api/platform.ts` | Lista sin datos internos (P1). Acepta `activo`; la búsqueda por nombre, slug, giro o zona y el filtro de estado también corren en el front. Arreglo, sin paginación. |
+| `POST /platform/negocios` | `crearNegocio` | `src/api/platform.ts` | Alta con su primer admin (`admin`). Slug normalizado a minúsculas antes de enviarlo; repetido → 409 `SLUG_DUPLICADO`. |
+| `GET /platform/negocios/{slug}` | `obtenerNegocio` | `src/api/platform.ts` | Refresca la ficha (mientras llega se ve la fila de la lista). |
+| `PATCH /platform/negocios/{slug}` | `actualizarNegocio` | `src/api/platform.ts` | Solo nombre, giro, zona horaria y anticipación. El slug no se edita (ADR-002); solo se manda lo que cambió. |
+| `POST /platform/negocios/{slug}/desactivar` | `desactivarNegocio` | `src/api/platform.ts` | Baja lógica: el negocio, sus sesiones y sus enlaces dejan de funcionar de inmediato. No borra datos (P2). |
+| `POST /platform/negocios/{slug}/activar` | `activarNegocio` | `src/api/platform.ts` | Reactivación; las sesiones cerradas por la baja no reviven. |
 
 Ya no queda ninguna vista en mock con la API real activa. `src/api/mock/*` solo se usa con `VITE_USE_MOCK_API=true`.
 
@@ -86,11 +108,13 @@ Ya no queda ninguna vista en mock con la API real activa. `src/api/mock/*` solo 
 
 **Enlace de la cita:** misma regla que el QR: el backend arma `{PUBLIC_APP_URL}/c/{token}`. "Enviar por WhatsApp" abre `wa.me/<teléfono>?text=…` con el enlace solo si el cliente aceptó WhatsApp y tiene teléfono; si no, solo se puede copiar. [SUPUESTO] No hay envío automático: el negocio lo manda desde su propio WhatsApp.
 
-**Caja (decisiones del 2026-12-09):** un cobro se registra eligiendo una cita del día (el modal propone lo que falta registrar). El historial no trae concepto ni cliente: se leen de la cita de cada cobro en el front. Los cobros de órdenes de taller se muestran como "Orden #id".
+**Caja (decisiones del 2026-12-09):** un cobro se registra eligiendo una cita del día (el modal propone lo que falta registrar). Los cobros de órdenes de taller se registran desde el detalle de la orden (mismo modal, con la orden fija) y el historial los muestra como "Orden #id".
 
 **Métricas de la caja:** la API no filtra cobros por fecha. "Cobrado hoy" suma los cobros pagados hoy (por `pagadoEn` en la zona del negocio) entre los registrados en los últimos 30 días, leyendo hasta 5 páginas de 100. "Pendiente por cobrar" suma hasta 500 cobros con `estado=pendiente`. [SUPUESTO] Un cobro registrado hace más de 30 días y pagado hoy no entra en "Cobrado hoy". Si los negocios crecen, conviene un endpoint de resumen en el backend.
 
-**Campos por giro del cliente (`datos`):** salen de `getMetadataFields` (`src/modules/customers/types.ts`) según el giro. Barbería y salón: `style`, `preferred_barber` y `allergies`. Veterinaria: `pet_name`, `species_breed` y `weight_vaccines`. Taller: `vehicle_model`, `plate` y `mileage`. Otros giros: `detail`. Mascota y vehículo van como texto (decisión del 2026-12-09) hasta conectar las fichas de los módulos `mascotas` y `vehiculos`; entonces habrá que migrarlos.
+**Consola de superadmin:** vive en `/platform` (login en `/platform/login`) y tiene su propia sesión, separada de la del negocio. El token se guarda en `sessionStorage` (no en `localStorage`) y el cliente HTTP solo lo manda en llamadas marcadas con `usePlatformAuth` (`src/api/client.ts`). Un 401 en esas rutas dispara `citaai:platform-unauthorized` y cierra solo la sesión de plataforma. En `/platform` no se carga el bootstrap (`isPlatformRoute`, `src/utils/tenant.ts`).
+
+**Campos por giro del cliente (`datos`):** salen de `getMetadataFields` (`src/modules/customers/types.ts`) según el giro. Barbería y salón: `style`, `preferred_barber` y `allergies`. Veterinaria: `pet_name`, `species_breed` y `weight_vaccines`. Taller: `vehicle_model`, `plate` y `mileage`. Otros giros: `detail`. Mascota y vehículo ya tienen ficha propia (módulos `mascotas` y `vehiculos`); los campos de texto de `datos` se conservan por compatibilidad y conviene migrarlos.
 
 **Mascotas (decisiones del 2026-12-09, [SUPUESTO] pendientes de confirmar):**
 - Va como módulo propio del menú (`pets`, ícono de huella) entre Clientes y Servicios. Lo ven el admin y el staff (el staff tiene `mascotas:read|create|update` y `expediente:read|create` por defecto); dar de baja y reactivar son solo del admin.
@@ -102,7 +126,7 @@ Ya no queda ninguna vista en mock con la API real activa. `src/api/mock/*` solo 
 ## Dónde se traduce
 
 - Tipos del contrato v1: `src/types/api.ts`.
-- Traducción a los tipos internos: `src/api/adapters/platform.ts` (`TenantConfig`, `AuthSession`) y `src/api/adapters/appointments.ts` (citas, catálogo, equipo y clientes del modal), `src/api/adapters/customers.ts` (directorio), `src/api/adapters/services.ts` (catálogo), `src/api/adapters/staff.ts` (equipo, horarios y QR), `src/api/adapters/users.ts` (accesos), `src/api/adapters/settings.ts` (configuración), `src/api/adapters/pets.ts` (mascotas y expediente) y `src/api/adapters/billing.ts` (cobros, saldo y métricas). Las vistas no conocen el contrato.
+- Traducción a los tipos internos: `src/api/adapters/platform.ts` (`TenantConfig`, `AuthSession`) y `src/api/adapters/appointments.ts` (citas, catálogo, equipo y clientes del modal), `src/api/adapters/customers.ts` (directorio), `src/api/adapters/services.ts` (catálogo), `src/api/adapters/staff.ts` (equipo, horarios y QR), `src/api/adapters/users.ts` (accesos), `src/api/adapters/settings.ts` (configuración), `src/api/adapters/pets.ts` (mascotas y expediente), `src/api/adapters/vehicles.ts` (vehículos), `src/api/adapters/orders.ts` (órdenes y líneas), `src/api/adapters/businesses.ts` (negocios de la consola) y `src/api/adapters/billing.ts` (cobros, saldos y métricas). Las vistas no conocen el contrato.
 - Fechas: `src/utils/timezone.ts` convierte entre la hora del negocio (`zonaHoraria`) e ISO con desfase.
 - Errores: `src/utils/errors.ts` lee `{message, code, details.campos}` y los deja en `ApiError` (`message`, `status`, `code`, `fields`).
 
@@ -112,7 +136,8 @@ Ya no queda ninguna vista en mock con la API real activa. `src/api/mock/*` solo 
 - **Una sesión solo vale en su negocio.** Con la API real, una sesión de otro slug no abre el dashboard: pide iniciar sesión en el negocio de la URL (`sessionBelongsToTenant`, `src/utils/tenant.ts`).
 - **Permisos del menú.** El backend no manda permisos en el bootstrap; los valida en cada operación. El menú usa los permisos por defecto del staff del backend (sin caja). [SUPUESTO] Si el admin cambia los permisos, el menú no se entera y la API responde 403.
 - **Rutas públicas sin sesión.** `/p/:token` (QR del profesional) y `/c/:token` (enlace de la cita) no cargan bootstrap (`isPublicRoute`, `src/utils/tenant.ts`) y sus llamadas no mandan el token de sesión (`skipAuth` en `src/api/client.ts`): la credencial es el token de la URL.
-- **Módulos sin pantalla todavía:** `vehiculos` y `ordenes` llegan en el bootstrap, pero el front los ignora hasta tener sus vistas. `mascotas` ya tiene pantalla (`pets`).
+- **Consola de superadmin.** `/platform/*` usa un JWT `tipo: "plataforma"` y no el token del negocio: un token de negocio da 401 en esas rutas y el de plataforma da 401 en las del negocio (R2). El token no se guarda en `localStorage` y no se mezcla con la sesión del dashboard.
+- **Módulos con pantalla:** `appointments`, `customers`, `pets`, `vehicles`, `orders`, `services`, `billing` y `staff-availability` corresponden a `citas`, `clientes`, `mascotas`, `vehiculos`, `ordenes`, `servicios`, `cobros` y `profesionales` del bootstrap.
 
 ## Desarrollo local
 

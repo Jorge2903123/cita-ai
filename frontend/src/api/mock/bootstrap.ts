@@ -105,7 +105,7 @@ const DEMO_TENANTS: Record<string, TenantConfig> = {
       on_primary: "#ffffff",
       surface: "#FFF7ED",
     },
-    modules: ["appointments", "customers", "billing", "staff-availability"],
+    modules: ["appointments", "customers", "vehicles", "orders", "billing", "staff-availability"],
     labels: {
       customer: "Cliente",
       customers: "Clientes",
@@ -122,11 +122,11 @@ const DEMO_TENANTS: Record<string, TenantConfig> = {
     },
     role_permissions: {
       admin: {
-        modules: ["appointments", "customers", "billing", "staff-availability"],
+        modules: ["appointments", "customers", "vehicles", "orders", "billing", "staff-availability"],
         actions: ["read", "create", "update", "delete", "manage"],
       },
       staff: {
-        modules: ["appointments", "customers", "staff-availability"],
+        modules: ["appointments", "customers", "vehicles", "orders", "staff-availability"],
         actions: ["read", "create", "update"],
       },
       customer: {

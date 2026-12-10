@@ -28,11 +28,13 @@ const BUSINESS_TYPE_BY_GIRO: Record<GiroV1, BusinessType> = {
   otro: "other",
 };
 
-// Módulos del backend que ya tienen pantalla. `vehiculos` y `ordenes` aún no tienen vista.
+// Módulos del backend que ya tienen pantalla.
 const MODULE_BY_MODULO: Partial<Record<ModuloV1, ModuleSlug>> = {
   citas: "appointments",
   clientes: "customers",
   mascotas: "pets",
+  vehiculos: "vehicles",
+  ordenes: "orders",
   servicios: "services",
   cobros: "billing",
   profesionales: "staff-availability",
@@ -43,6 +45,8 @@ const MODULE_ORDER: ModuleSlug[] = [
   "appointments",
   "customers",
   "pets",
+  "vehicles",
+  "orders",
   "services",
   "billing",
   "staff-availability",
@@ -50,7 +54,8 @@ const MODULE_ORDER: ModuleSlug[] = [
 
 // El backend no manda permisos en el bootstrap: los valida en cada operación (x-permiso).
 // Esto solo decide qué ve el menú. Refleja PERMISOS_STAFF_POR_DEFECTO del backend:
-// el staff no tiene `cobros:*` (la caja es solo del admin); sí `mascotas:read|create|update` y `expediente:*`.
+// el staff no tiene `cobros:*` (la caja es solo del admin); sí `mascotas:read|create|update`, `expediente:*`,
+// `vehiculos:read|create|update` y `ordenes:read|create|update|estado`.
 // [SUPUESTO] Si el admin cambia los permisos del staff, el menú no se entera; la API responde 403.
 const DEFAULT_ROLE_PERMISSIONS: RolePermissions = {
   admin: {
@@ -58,7 +63,7 @@ const DEFAULT_ROLE_PERMISSIONS: RolePermissions = {
     actions: ["read", "create", "update", "delete", "manage"],
   },
   staff: {
-    modules: ["appointments", "customers", "pets", "services", "staff-availability"],
+    modules: ["appointments", "customers", "pets", "vehicles", "orders", "services", "staff-availability"],
     actions: ["read", "create", "update"],
   },
 };

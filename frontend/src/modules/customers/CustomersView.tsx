@@ -13,6 +13,7 @@ import { cn } from "@/utils/cn";
 import { toApiError } from "@/utils/errors";
 import { formatPhone, getInitials } from "@/utils/format";
 import { CustomerPetsSection } from "@/modules/pets/components/CustomerPetsSection";
+import { CustomerVehiclesSection } from "@/modules/vehicles/components/CustomerVehiclesSection";
 import { CustomerFormModal } from "./components/CustomerFormModal";
 import { useCustomerDirectory, useSetCustomerActive } from "./hooks";
 import { getMetadataFields, type CustomerRecord } from "./types";
@@ -301,6 +302,7 @@ export default function CustomersView() {
               <p className="mt-1.5 rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-700">{selected.notes || "Sin notas registradas."}</p>
             </div>
             <CustomerPetsSection customerId={selected.id} />
+            <CustomerVehiclesSection customerId={selected.id} />
             {confirmDeactivate && selected.active ? (
               <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                 Ya no aparecerá en las búsquedas ni se le podrán agendar {t("appointments", "Citas").toLowerCase()}. Sus {t("appointments", "Citas").toLowerCase()} y cobros se conservan, y puedes reactivarlo cuando quieras.

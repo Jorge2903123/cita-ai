@@ -6,6 +6,8 @@ export const MODULE_SLUGS = [
   "appointments",
   "customers",
   "pets",
+  "vehicles",
+  "orders",
   "services",
   "billing",
   "staff-availability",

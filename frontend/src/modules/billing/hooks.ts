@@ -5,22 +5,26 @@ import {
   createPayment,
   getAppointmentBalance,
   getBillingSummary,
+  getOrderBalance,
   listAppointmentPayments,
+  listOrderPayments,
   listPayments,
   markPaymentPaid,
 } from "@/api/billing";
 import { useAppointmentsContext } from "@/modules/appointments/hooks";
 import type { Appointment } from "@/modules/appointments/types";
+import type { OrderBalance } from "@/modules/orders/types";
 import type { ApiError } from "@/utils/errors";
 import type { PaymentInput, PaymentRecord, PaymentStatus } from "./types";
 
-/** Tras registrar, pagar o anular: historial, métricas y saldos (las citas leídas no cambian). */
+/** Tras registrar, pagar o anular: historial, métricas, saldos y el detalle de la orden. */
 function useInvalidateBilling(tenantId: string) {
   const queryClient = useQueryClient();
   return () => {
     for (const part of ["list", "summary", "balance"]) {
       void queryClient.invalidateQueries({ queryKey: ["billing", tenantId, part] });
     }
+    void queryClient.invalidateQueries({ queryKey: ["orders", tenantId] });
   };
 }
 
@@ -79,6 +83,15 @@ export function useAppointmentBalance(appointmentId: string | null) {
   });
 }
 
+export function useOrderBalance(orderId: string | null) {
+  const ctx = useAppointmentsContext();
+  return useQuery<OrderBalance, ApiError>({
+    queryKey: ["billing", ctx.tenantId, "balance", "order", orderId],
+    queryFn: () => getOrderBalance(ctx, orderId ?? ""),
+    enabled: Boolean(ctx.tenantId && orderId),
+  });
+}
+
 export function useCreatePayment() {
   const ctx = useAppointmentsContext();
   const invalidate = useInvalidateBilling(ctx.tenantId);
@@ -113,5 +126,15 @@ export function useAppointmentPayments(appointmentId: string | null) {
     queryKey: ["billing", ctx.tenantId, "list", "appointment", appointmentId],
     queryFn: () => listAppointmentPayments(ctx, appointmentId ?? ""),
     enabled: Boolean(ctx.tenantId && appointmentId),
+  });
+}
+
+/** Cobros de una orden (detalle). Cuelga de `list`, así que registrar, pagar o anular la refresca. */
+export function useOrderPayments(orderId: string | null, enabled = true) {
+  const ctx = useAppointmentsContext();
+  return useQuery<PaymentRecord[], ApiError>({
+    queryKey: ["billing", ctx.tenantId, "list", "order", orderId],
+    queryFn: () => listOrderPayments(ctx, orderId ?? ""),
+    enabled: enabled && Boolean(ctx.tenantId && orderId),
   });
 }

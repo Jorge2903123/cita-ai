@@ -6,6 +6,8 @@ import {
 import {
   CalendarClock,
   CalendarDays,
+  Car,
+  ClipboardList,
   PawPrint,
   ReceiptText,
   Users,
@@ -47,6 +49,22 @@ export const MODULE_REGISTRY: Record<ModuleSlug, ModuleDefinition> = {
     description: "Ficha, tutores y expediente clínico: visitas, vacunas y notas.",
     icon: PawPrint,
     component: lazy(() => import("@/modules/pets/PetsView")),
+  },
+  vehicles: {
+    slug: "vehicles",
+    labelKey: "items",
+    labelFallback: "Vehículos",
+    description: "Vehículos de cada propietario: placas, modelo y kilometraje.",
+    icon: Car,
+    component: lazy(() => import("@/modules/vehicles/VehiclesView")),
+  },
+  orders: {
+    slug: "orders",
+    labelKey: "orders",
+    labelFallback: "Órdenes de trabajo",
+    description: "Órdenes por etapas con refacciones, mano de obra y saldo.",
+    icon: ClipboardList,
+    component: lazy(() => import("@/modules/orders/OrdersView")),
   },
   services: {
     slug: "services",

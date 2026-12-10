@@ -7,6 +7,7 @@ import type {
   PaymentRecord,
   PaymentStatus,
 } from "@/modules/billing/types";
+import type { OrderBalance } from "@/modules/orders/types";
 import type { CobroV1, PaginaV1, SaldoV1 } from "@/types/api";
 import { addDays, todayInZone, toZoned } from "@/utils/timezone";
 import {
@@ -17,6 +18,7 @@ import {
   toPaymentPage,
   toPaymentRecord,
 } from "./adapters/billing";
+import { toOrderBalance } from "./adapters/orders";
 import type { AppointmentsContext } from "./appointments";
 import { apiClient } from "./client";
 import {
@@ -24,7 +26,9 @@ import {
   createMockPayment,
   getMockBalance,
   getMockBillingSummary,
+  getMockOrderBalance,
   listMockAppointmentPayments,
+  listMockOrderPayments,
   listMockPayments,
   markMockPaymentPaid,
 } from "./mock/billing";
@@ -141,6 +145,33 @@ export async function getAppointmentBalance(ctx: AppointmentsContext, appointmen
 
   const { data } = await apiClient.get<SaldoV1>(`/citas/${encodeURIComponent(appointmentId)}/saldo`);
   return toAppointmentBalance(data);
+}
+
+/** `GET /ordenes/{id}/saldo` (operationId `saldoOrden`, permiso `cobros:read`). */
+export async function getOrderBalance(ctx: AppointmentsContext, orderId: string): Promise<OrderBalance> {
+  if (APP_ENV.useMockApi) {
+    await wait(80);
+    return getMockOrderBalance(ctx.tenantId, orderId);
+  }
+
+  const { data } = await apiClient.get<SaldoV1>(`/ordenes/${encodeURIComponent(orderId)}/saldo`);
+  return toOrderBalance(data);
+}
+
+/**
+ * Todos los cobros de una orden (detalle), más recientes primero. Una página de 100: una orden no junta tantos.
+ * `GET /cobros?ordenId=` (operationId `listarCobros`, permiso `cobros:read`).
+ */
+export async function listOrderPayments(ctx: AppointmentsContext, orderId: string): Promise<PaymentRecord[]> {
+  if (APP_ENV.useMockApi) {
+    await wait(100);
+    return listMockOrderPayments(ctx.tenantId, orderId);
+  }
+
+  const { data } = await apiClient.get<PaginaV1<CobroV1>>("/cobros", {
+    params: { ordenId: Number(orderId), page: 1, perPage: SUMMARY_PAGE_SIZE },
+  });
+  return data.data.map(toPaymentRecord);
 }
 
 /**

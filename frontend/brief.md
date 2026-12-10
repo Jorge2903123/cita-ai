@@ -342,12 +342,12 @@ Diferencias de nombre de llave:
 | ~~**Página pública del cliente**~~ | `verCitaPublica`, `confirmarCitaPublica`, `cancelarCitaPublica`, `horariosDisponiblesPublico`, `reprogramarCitaPublica` (`/public/citas/{token}`) | **Hecha (2026-12-09):** página `/c/:token` (el backend arma la URL así, no `/t/:slug/confirm/:token`). |
 | ~~**Vista del staff por QR**~~ | `verProfesionalQr`, `actualizarDisponibilidadQr`, `actualizarHorariosQr` | **Hecha (2026-12-09):** página `/p/:token`. |
 | ~~**Veterinaria: mascotas y expediente**~~ | `listarMascotas`, `obtenerMascota`, `crearMascota`, `actualizarMascota`, `reemplazarTutores`, `desactivarMascota`, `activarMascota`, `listarVisitas`, `registrarVisita`, `listarVacunas`, `registrarVacuna`, `listarNotasClinicas`, `agregarNotaClinica` | **Hecha (2026-12-09):** módulo "Mascotas" en el menú (ver §3.2b). Las notas son solo de agregar. |
-| **Taller: vehículos y órdenes** | `listarVehiculos`, `crearVehiculo`, `listarOrdenes`, `crearOrden`, `cambiarEstadoOrden`, `agregarLineaOrden`, `actualizarLineaOrden`, `saldoOrden` | Orden de trabajo con refacciones, mano de obra, anticipo y saldo. Entregar con saldo pendiente requiere el permiso `ordenes:entregar_con_saldo`. |
+| ~~**Taller: vehículos y órdenes**~~ | `listarVehiculos`, `crearVehiculo`, `listarOrdenes`, `crearOrden`, `cambiarEstadoOrden`, `agregarLineaOrden`, `actualizarLineaOrden`, `saldoOrden` | **Hecha (2026-12-09):** módulos "Vehículos" y "Órdenes de trabajo". Refacciones, mano de obra, anticipo y saldo. Entregar con saldo pendiente requiere el permiso `ordenes:entregar_con_saldo`. |
 | ~~**Usuarios del negocio**~~ | `listarUsuarios`, `crearUsuario`, `actualizarUsuario`, `cambiarRolUsuario`, `fijarPasswordUsuario`, `desactivarUsuario`, `activarUsuario` | **Hecho (2026-12-09):** pestaña "Accesos" en Disponibilidad (solo admin) y "Acceso al sistema" en la ficha de cada profesional. |
 | ~~**Alta de profesionales**~~ | `crearProfesional`, `desactivarProfesional` | **Hecha (2026-12-09)** en Disponibilidad, con ligar usuario (`usuarioId`). |
 | ~~**Configuración del negocio**~~ | `obtenerConfiguracion`, `actualizarConfiguracion` | **Hecha (2026-12-09):** `/t/:slug/configuracion`, entrada fija al final del menú lateral (solo admin; el staff la puede leer por la URL). Nombre, logo (URL), zona horaria, anticipación de cambios del cliente, colores, vocabulario y módulos (los obligatorios del giro, bloqueados). |
 | ~~**Detalle de cita**~~ | `reprogramarCita`, `historialCita`, `emitirEnlaceCita`, `saldoCita` | **Hecho (2026-12-09):** botón "Detalle" en la agenda, con reprogramar, enlace al cliente, pagos de la cita (admin: saldo, cobros, registrar, marcar pagado y anular) e historial. |
-| **Superadmin (plataforma)** | `/platform/*` (`loginPlataforma`, `listarNegocios`, `crearNegocio`, …) | Consola para dar de alta negocios. **[SUPUESTO]** Es una app o sección aparte, no el dashboard del negocio. |
+| ~~**Superadmin (plataforma)**~~ | `/platform/*` (`loginPlataforma`, `listarNegocios`, `crearNegocio`, …) | **Hecha (2026-12-09):** consola en `/platform` (login en `/platform/login`), con sesión propia separada del dashboard. Alta con su primer admin, edición, suspensión y reactivación. No ve datos internos de los negocios. |
 
 ---
 
@@ -405,11 +405,11 @@ Diferencias de nombre de llave:
    - Historial paginado con filtro por estado; servicio y cliente leídos de la cita.
    - Se quitó el buscador libre: la API no busca cobros por texto.
    - Cobrar desde el detalle de la cita: hecho (2026-12-09).
-   - Pendiente: cobrar órdenes de taller (cuando exista su pantalla).
+   - Cobrar órdenes de taller: hecho (2026-12-09) desde el detalle de la orden.
 6. **Página pública de la cita: hecha (2026-12-09).** `/c/:token`: confirmar, cambiar de día u hora con las horas libres y cancelar con motivo, hasta el límite de cambios del negocio. Enlace vencido o revocado → "Este enlace ya no funciona".
 7. **Configuración del negocio: hecha (2026-12-09).** Al guardar se vuelve a pedir el bootstrap: menú, colores, nombres y zona horaria cambian sin recargar. [SUPUESTO] El nombre y el vocabulario no se pasan a mayúsculas (son textos que se muestran tal cual). El logo es una URL: el backend no recibe archivos.
 8. **Mascotas: hecha (2026-12-09).** Ficha, tutores y expediente (visitas, vacunas y notas append-only) en el módulo `pets`. Pendiente de decidir: qué hacer con los campos de texto "Mascota / Especie / Peso" de la ficha del cliente.
-9. **Pantallas nuevas:** orden de trabajo y vehículos (taller) y consola de superadmin.
+9. **Pantallas nuevas: hechas (2026-12-09).** Vehículos, órdenes de trabajo (taller) y consola de superadmin (`/platform`).
 
 Referencias del backend:
 - `docs/api/openapi.yaml`: contrato, fuente de verdad.

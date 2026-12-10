@@ -9,6 +9,8 @@ declare module "axios" {
     skipUnauthorizedEvent?: boolean;
     /** No mandar el token de sesión: rutas públicas que se autentican con un token en la URL (QR, enlace de cita). */
     skipAuth?: boolean;
+    /** Usar el token de la consola de superadmin en vez del token del negocio (rutas `/platform/*`). */
+    usePlatformAuth?: boolean;
   }
 }
 
@@ -24,10 +26,11 @@ export const apiClient = axios.create({
 // El negocio lo define el token (o el slug del body en el login), nunca un header:
 // el backend no lee headers de tenant y su CORS solo permite Authorization y Content-Type.
 apiClient.interceptors.request.use((config) => {
-  const { token } = getApiContext();
+  const { token, platformToken } = getApiContext();
+  const authToken = config.usePlatformAuth ? platformToken : token;
 
-  if (token && !config.skipAuth && !config.headers.has("Authorization")) {
-    config.headers.set("Authorization", `Bearer ${token}`);
+  if (authToken && !config.skipAuth && !config.headers.has("Authorization")) {
+    config.headers.set("Authorization", `Bearer ${authToken}`);
   }
 
   return config;
@@ -41,7 +44,13 @@ apiClient.interceptors.response.use(
       axios.isAxiosError(error) && error.config?.skipUnauthorizedEvent === true;
 
     if (apiError.status === 401 && !skipEvent && typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent("citaai:unauthorized"));
+      window.dispatchEvent(
+        new CustomEvent(
+          axios.isAxiosError(error) && error.config?.usePlatformAuth
+            ? "citaai:platform-unauthorized"
+            : "citaai:unauthorized",
+        ),
+      );
     }
 
     return Promise.reject(apiError);

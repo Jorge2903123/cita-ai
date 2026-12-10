@@ -154,3 +154,8 @@ export function isAuthRoute(pathname: string): boolean {
 export function isPublicRoute(pathname: string): boolean {
   return pathname.startsWith("/p/") || pathname.startsWith("/c/");
 }
+
+/** Consola de superadmin: tiene su propia sesión y nunca carga el negocio de la URL. */
+export function isPlatformRoute(pathname: string): boolean {
+  return pathname === "/platform" || pathname.startsWith("/platform/");
+}

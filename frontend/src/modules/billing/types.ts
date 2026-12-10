@@ -22,8 +22,10 @@ export interface PaymentPage {
   pages: number;
 }
 
+/** Cobro de una cita **o** de una orden de taller (exactamente uno de los dos). */
 export interface PaymentInput {
-  appointmentId: string;
+  appointmentId?: string;
+  orderId?: string;
   amountMxn: number;
   method: PaymentMethod;
   status: "paid" | "pending";

@@ -6,10 +6,9 @@ Estado al **2026-12-09**. Se compara el front (`src/api/*.ts`) con el contrato d
 
 | | Operaciones |
 |---|---|
-| Conectadas al front | **66** |
+| Conectadas al front | **87** |
 | Opcionales (el front no las necesita hoy) | 3 |
-| Faltan: taller (spec 011) | 13 |
-| Faltan: superadmin (spec 012) | 8 |
+| Faltan | **0** |
 | **Total del contrato** | **90** |
 
 - **Conectada** quiere decir que hay una llamada http en `src/api/*.ts`, su adaptador en `src/api/adapters/` y un mock con las mismas reglas en `src/api/mock/`.
@@ -33,8 +32,10 @@ Estado al **2026-12-09**. Se compara el front (`src/api/*.ts`) con el contrato d
 | QR del profesional (006) | `emitirTokenQr`, `verProfesionalQr`, `actualizarDisponibilidadQr`, `actualizarHorariosQr` | QR en Disponibilidad y página pública `/p/:token`, sin sesión. |
 | Configuración (007) | `obtenerConfiguracion`, `actualizarConfiguracion` | `/configuracion`, al final del menú (solo admin). |
 | Usuarios (008) | `listarUsuarios`, `crearUsuario`, `obtenerUsuario`, `actualizarUsuario`, `cambiarRolUsuario`, `fijarPasswordUsuario`, `desactivarUsuario`, `activarUsuario` | Pestaña "Accesos" dentro de Disponibilidad (solo admin). Para ligar a un profesional se usa `actualizarProfesional` con `{usuarioId}`. |
-| Cobros (009) | `listarCobros`, `registrarCobro` (solo con `citaId`), `marcarCobroPagado`, `anularCobro`, `saldoCita` | Caja (solo admin) y "Pagos" en el detalle de cita. |
-| Veterinaria (010) | `listarMascotas`, `obtenerMascota`, `crearMascota`, `actualizarMascota`, `reemplazarTutores`, `desactivarMascota`, `activarMascota`, `listarVisitas`, `registrarVisita`, `listarVacunas`, `registrarVacuna`, `listarNotasClinicas`, `agregarNotaClinica` | Módulo **Mascotas** (`/pets`): ficha, tutores y expediente (visitas, vacunas y notas). Las mascotas de cada tutor también salen en el detalle del cliente. Es lo último que se conectó. |
+| Cobros (009) | `listarCobros`, `registrarCobro` (con `citaId` u `ordenId`), `marcarCobroPagado`, `anularCobro`, `saldoCita`, `saldoOrden` | Caja (solo admin), "Pagos" en el detalle de cita y "Cobros" en el detalle de la orden. |
+| Veterinaria (010) | `listarMascotas`, `obtenerMascota`, `crearMascota`, `actualizarMascota`, `reemplazarTutores`, `desactivarMascota`, `activarMascota`, `listarVisitas`, `registrarVisita`, `listarVacunas`, `registrarVacuna`, `listarNotasClinicas`, `agregarNotaClinica` | Módulo **Mascotas** (`/pets`): ficha, tutores y expediente (visitas, vacunas y notas). Las mascotas de cada tutor también salen en el detalle del cliente. |
+| Taller (011) | `listarVehiculos`, `obtenerVehiculo`, `crearVehiculo`, `actualizarVehiculo`, `desactivarVehiculo`, `activarVehiculo`, `listarOrdenes`, `obtenerOrden`, `crearOrden`, `cambiarEstadoOrden`, `agregarLineaOrden`, `actualizarLineaOrden` | Módulos **Vehículos** (`/vehicles`) y **Órdenes de trabajo** (`/orders`): ficha del vehículo, etapas, refacciones/mano de obra, saldo y cobros. Los vehículos de cada propietario también salen en el detalle del cliente. |
+| Superadmin (012) | `loginPlataforma`, `logoutPlataforma`, `listarNegocios`, `crearNegocio`, `obtenerNegocio`, `actualizarNegocio`, `desactivarNegocio`, `activarNegocio` | Consola **/platform** (login y sesión propios): alta con primer admin, edición, suspensión y reactivación. Sin datos internos de los negocios. |
 
 ### Opcionales (no se usan, y no es un error)
 
@@ -48,57 +49,18 @@ Estado al **2026-12-09**. Se compara el front (`src/api/*.ts`) con el contrato d
 
 ## Falta
 
-### 1. Taller: vehículos y órdenes de trabajo (spec 011), lo siguiente
+Ninguna operación del contrato: taller (spec 011) y superadmin (spec 012) ya están conectados (ver arriba).
 
-| Operación | Permiso |
-|---|---|
-| `listarVehiculos`, `obtenerVehiculo` | `vehiculos:read` |
-| `crearVehiculo` | `vehiculos:create` |
-| `actualizarVehiculo` (incluye cambiar de propietario con `clienteId`) | `vehiculos:update` |
-| `desactivarVehiculo` / `activarVehiculo` | `vehiculos:delete` / `vehiculos:restore` |
-| `listarOrdenes`, `obtenerOrden` | `ordenes:read` |
-| `crearOrden` (`vehiculoId`; `citaId` y `profesionalId` opcionales) | `ordenes:create` |
-| `cambiarEstadoOrden` | `ordenes:estado` (entregar con saldo: además `ordenes:entregar_con_saldo`, solo admin) |
-| `agregarLineaOrden` / `actualizarLineaOrden` (refacción o mano de obra, cantidad y precio unitario) | `ordenes:update` |
-| `saldoOrden` | `cobros:read` |
+### Pendiente de verificación (no de código)
 
-Reglas que hay que respetar en la pantalla:
-- **Estados:** `recibido → diagnostico → cotizado → en_reparacion → listo → entregado`, más `cancelado`. Se avanza o retrocede un paso a la vez. Un salto o un cambio desde un estado final da 409 `TRANSICION_INVALIDA`.
-- **Entregar con saldo pendiente:** da 409 `ENTREGA_CON_SALDO` (con `details.saldoMxn`), salvo que el admin mande `autorizarEntregaConSaldo: true`.
-- **Cancelar una orden con cobros:** da 409 `ORDEN_CON_COBROS`.
-- **Cobrar una orden:** se usa `registrarCobro` con `ordenId` en lugar de `citaId`. El front hoy solo manda `citaId` (`src/api/billing.ts`). La caja tendría que poder elegir una orden.
-- **Placas:** el backend las normaliza (mayúsculas, sin espacios ni guiones).
-
-Para hacerlo, el camino más corto es copiar el patrón de veterinaria:
-
-| Pieza | Archivo de veterinaria a copiar |
-|---|---|
-| Tipos del contrato | `src/types/api.ts` |
-| Tipos internos | `src/modules/pets/types.ts` |
-| Adaptador | `src/api/adapters/pets.ts` |
-| Mock | `src/api/mock/pets.ts` |
-| Capa API | `src/api/pets.ts` |
-| Hooks | `src/modules/pets/hooks.ts` |
-| Vistas | `src/modules/pets/` |
-
-Después hay que dar de alta los módulos en estos lugares:
-- `vehiculos` y `ordenes` en `MODULE_BY_MODULO` y en `MODULE_ORDER` (`src/api/adapters/platform.ts`);
-- `MODULE_SLUGS` (`src/types/tenant.ts`) y `MODULE_REGISTRY` (`src/router/ModuleRegistry.tsx`);
-- `MODULE_BY_SLUG` y `SLUG_BY_MODULE` (`src/api/mock/settings.ts`);
-- `hasScreen: true` en `MODULE_INFO` (`src/modules/settings/types.ts`).
-
-### 2. Consola de superadmin (spec 012)
-
-`loginPlataforma`, `logoutPlataforma`, `listarNegocios`, `crearNegocio`, `obtenerNegocio`, `actualizarNegocio`, `desactivarNegocio`, `activarNegocio` (rutas `/platform/*`, con un token propio, distinto del de los negocios).
-
-- Mientras no exista, los negocios se crean con `curl` (`PRUEBAS.md` §1).
-- **[SUPUESTO]** Va como una sección o app aparte, no dentro del dashboard de un negocio. Falta decidir dónde vive.
+- Correr los flujos con sesión contra la API real (`PRUEBAS.md` §2), incluida la consola `/platform` con el usuario de plataforma del backend.
+- Comprobar en celular las pantallas nuevas: vehículos, órdenes, ficha de la orden y consola de negocios.
 
 ---
 
 ## Decisiones pendientes (de producto, no de código)
 
-1. **Campos de texto de mascota y vehículo en la ficha del cliente.** Se llaman `datos.pet_name`, `datos.vehicle_model`, etc. Hoy siguen ahí aunque ya existe la pantalla de Mascotas. Hay que elegir entre ocultarlos, migrarlos o dejarlos. Lo mismo pasará con los vehículos.
+1. **Campos de texto de mascota y vehículo en la ficha del cliente.** Se llaman `datos.pet_name`, `datos.vehicle_model`, etc. Hoy siguen ahí aunque ya existen las pantallas de Mascotas y Vehículos. Hay que elegir entre ocultarlos, migrarlos o dejarlos.
 2. **Supuestos de veterinaria por confirmar:**
    - al registrar una visita se ofrecen las citas de los tutores de los últimos 14 días;
    - las notas clínicas no se pasan a mayúsculas.
