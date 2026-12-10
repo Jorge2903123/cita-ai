@@ -5,6 +5,7 @@ export type UserRole = (typeof USER_ROLES)[number];
 export const MODULE_SLUGS = [
   "appointments",
   "customers",
+  "pets",
   "services",
   "billing",
   "staff-availability",
@@ -63,6 +64,8 @@ export interface TenantConfig {
   slug?: string;
   name: string;
   business_type: BusinessType;
+  /** Zona horaria IANA del negocio. "Hoy" y las franjas de la agenda se calculan en ella, no en la del navegador. */
+  time_zone?: string;
   logo_url?: string;
   theme: TenantTheme;
   modules: ModuleSlug[];
@@ -75,7 +78,10 @@ export interface AuthUser {
   name: string;
   email: string;
   role: UserRole;
+  /** Slug del negocio de la sesión. El backend saca el negocio del token, no de este campo. */
   tenant_id: string;
+  /** Profesional ligado al usuario staff (sus citas). `null` si no tiene. */
+  professional_id?: string | null;
   avatar_url?: string;
 }
 
@@ -86,15 +92,8 @@ export interface AuthSession {
 
 export interface BootstrapResponse {
   tenant: TenantConfig;
+  /** Solo en modo mock: el backend real nunca manda sesión en el bootstrap. */
   session?: AuthSession;
-}
-
-export interface RawBootstrapResponse {
-  tenant?: TenantConfig;
-  schema_config?: TenantConfig;
-  session?: AuthSession;
-  user?: AuthUser;
-  access_token?: string;
 }
 
 export type LabelKey = Extract<keyof TenantLabels, string>;

@@ -13,7 +13,7 @@ import {
   type UserRole,
 } from "@/types/tenant";
 import { toApiError } from "@/utils/errors";
-import { isUserRole } from "@/utils/tenant";
+import { isUserRole, sessionBelongsToTenant } from "@/utils/tenant";
 
 function isSafeRedirect(value: string | null): value is string {
   return Boolean(value && value.startsWith("/") && !value.startsWith("//"));
@@ -40,7 +40,8 @@ export default function LoginView() {
   const roleParam = searchParams.get("role");
   const demoRole: UserRole = isUserRole(roleParam) ? roleParam : "admin";
 
-  if (session) {
+  // Con la API real, una sesión de otro negocio no cuenta: hay que iniciar sesión en este.
+  if (sessionBelongsToTenant(session, tenantSlug, APP_ENV.useMockApi)) {
     return <Navigate to={destination} replace />;
   }
 

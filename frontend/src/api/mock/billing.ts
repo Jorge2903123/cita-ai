@@ -1,34 +1,147 @@
-import type { PaymentRecord } from "@/modules/billing/types";
-import { getTenantData } from "./data";
+// Caja simulada. Imita las reglas de la API real (spec 009): cada cobro cuelga de una cita, la suma de cobros
+// activos no rebasa el precio de la cita (409 SALDO_EXCEDIDO), no se cobra una cita cancelada (409), "marcar pagado"
+// solo desde pendiente y anular exige motivo (nunca se borra). Vive en memoria hasta recargar.
 
-const TODAY = "2026-12-06";
+import type {
+  AppointmentBalance,
+  BillingSummary,
+  PaymentInput,
+  PaymentPage,
+  PaymentRecord,
+  PaymentStatus,
+} from "@/modules/billing/types";
+import { ApiError } from "@/utils/errors";
+import { todayInZone } from "@/utils/timezone";
+import { toBillingSummary } from "@/api/adapters/billing";
+import { getMockAppointment, listMockAppointments } from "./appointments";
 
-const PAYMENTS: Record<string, PaymentRecord[]> = {
-  "barberia-elite": [
-    { id: "p1", date: TODAY, concept: "Corte clásico", customerName: "Luis Herrera", method: "cash", status: "paid", amountMxn: 180 },
-    { id: "p2", date: TODAY, concept: "Corte + barba", customerName: "Jorge Ramírez", method: "card", status: "paid", amountMxn: 280 },
-    { id: "p3", date: TODAY, concept: "Afeitado tradicional", customerName: "Pedro Sánchez", method: "cash", status: "pending", amountMxn: 150 },
-    { id: "p4", date: TODAY, concept: "Corte + barba", customerName: "Miguel Torres", method: "transfer", status: "pending", amountMxn: 280 },
-    { id: "p5", date: "2026-12-05", concept: "Arreglo de barba", customerName: "Diego Vega", method: "cash", status: "cancelled", amountMxn: 120 },
-    { id: "p6", date: "2026-12-05", concept: "Corte clásico", customerName: "Andrés Morales", method: "card", status: "paid", amountMxn: 180 },
-  ],
-  "veterinaria-petcare": [
-    { id: "p1", date: TODAY, concept: "Consulta general (Luna)", customerName: "María López", method: "card", status: "paid", amountMxn: 450 },
-    { id: "p2", date: TODAY, concept: "Vacunación (Rocky)", customerName: "Carlos Méndez", method: "cash", status: "paid", amountMxn: 380 },
-    { id: "p3", date: TODAY, concept: "Baño y estética (Bruno)", customerName: "Fernanda Gil", method: "transfer", status: "pending", amountMxn: 320 },
-    { id: "p4", date: TODAY, concept: "Consulta general (Coco)", customerName: "Ricardo Salas", method: "cash", status: "pending", amountMxn: 450 },
-    { id: "p5", date: "2026-12-05", concept: "Desparasitación (Michi)", customerName: "Ana Torres", method: "card", status: "paid", amountMxn: 280 },
-    { id: "p6", date: "2026-12-04", concept: "Consulta general (Nala)", customerName: "Laura Díaz", method: "cash", status: "cancelled", amountMxn: 450 },
-  ],
-  "taller-mecanico": [
-    { id: "p1", date: TODAY, concept: "Cambio de aceite - Jetta 2019", customerName: "Roberto Jiménez", method: "card", status: "paid", amountMxn: 850 },
-    { id: "p2", date: TODAY, concept: "Diagnóstico eléctrico - Versa 2021", customerName: "Patricia Nava", method: "transfer", status: "pending", amountMxn: 600 },
-    { id: "p3", date: TODAY, concept: "Alineación y balanceo - Corolla 2018", customerName: "Héctor Molina", method: "cash", status: "pending", amountMxn: 650 },
-    { id: "p4", date: "2026-12-05", concept: "Servicio de frenos - Mazda 3 2020", customerName: "Sandra Ríos", method: "card", status: "paid", amountMxn: 1400 },
-    { id: "p5", date: "2026-12-04", concept: "Cambio de aceite - Civic 2022", customerName: "Daniel Ortiz", method: "cash", status: "paid", amountMxn: 850 },
-  ],
-};
+const PAGE_SIZE = 20;
+const stores = new Map<string, PaymentRecord[]>();
+let sequence = 100;
 
-export function getMockPayments(tenantId: string): PaymentRecord[] {
-  return getTenantData(PAYMENTS, tenantId).map((p) => ({ ...p }));
+function seed(tenantId: string): PaymentRecord[] {
+  const today = todayInZone(undefined);
+  const appointments = listMockAppointments(tenantId, { from: today, to: today });
+  const records: PaymentRecord[] = [];
+  const at = (time: string) => new Date(`${today}T${time}:00`).toISOString();
+  const completed = appointments.filter((a) => a.status === "completed" && a.priceMxn);
+  completed.forEach((a, index) => {
+    records.push({
+      id: `p${records.length + 1}`,
+      appointmentId: a.id,
+      amountMxn: a.priceMxn ?? 0,
+      method: index % 2 === 0 ? "cash" : "card",
+      status: "paid",
+      paidAt: at(a.end),
+      createdAt: at(a.end),
+    });
+  });
+  const confirmed = appointments.filter((a) => a.status === "confirmed" && a.priceMxn);
+  const [first, second] = confirmed;
+  if (first) {
+    records.push({ id: `p${records.length + 1}`, appointmentId: first.id, amountMxn: Math.round((first.priceMxn ?? 0) / 2), method: "transfer", status: "pending", createdAt: at(first.start) });
+  }
+  if (second) {
+    records.push({
+      id: `p${records.length + 1}`, appointmentId: second.id, amountMxn: second.priceMxn ?? 0, method: "cash", status: "cancelled",
+      cancelReason: "SE REGISTRÓ DOS VECES", createdAt: at(second.start),
+    });
+  }
+  return records.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+function store(tenantId: string): PaymentRecord[] {
+  let items = stores.get(tenantId);
+  if (!items) {
+    items = seed(tenantId);
+    stores.set(tenantId, items);
+  }
+  return items;
+}
+
+const copy = (p: PaymentRecord): PaymentRecord => ({ ...p });
+
+function notFound(): ApiError {
+  return new ApiError("No encontramos lo que buscas.", 404, "NO_ENCONTRADO");
+}
+
+function invalidTransition(): ApiError {
+  return new ApiError("Este cobro ya no se puede cambiar así.", 409, "TRANSICION_INVALIDA");
+}
+
+/** Más recientes primero (como la API). `status` filtra en el "servidor". */
+export function listMockPayments(tenantId: string, params: { status?: PaymentStatus; page: number }): PaymentPage {
+  const matches = store(tenantId).filter((p) => !params.status || p.status === params.status);
+  const pages = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
+  const start = (params.page - 1) * PAGE_SIZE;
+  return { items: matches.slice(start, start + PAGE_SIZE).map(copy), total: matches.length, page: params.page, pages };
+}
+
+/** Cobros de una cita, más recientes primero (como `listarCobros?citaId=`). */
+export function listMockAppointmentPayments(tenantId: string, appointmentId: string): PaymentRecord[] {
+  return store(tenantId).filter((p) => p.appointmentId === appointmentId).map(copy);
+}
+
+export function getMockBalance(tenantId: string, appointmentId: string): AppointmentBalance {
+  const appointment = getMockAppointment(tenantId, appointmentId);
+  if (!appointment) throw notFound();
+  const active = store(tenantId).filter((p) => p.appointmentId === appointmentId && p.status !== "cancelled");
+  const total = appointment.priceMxn ?? 0;
+  const paid = active.filter((p) => p.status === "paid").reduce((sum, p) => sum + p.amountMxn, 0);
+  const pending = active.filter((p) => p.status === "pending").reduce((sum, p) => sum + p.amountMxn, 0);
+  return { totalMxn: total, paidMxn: paid, pendingMxn: pending, balanceMxn: total - paid, availableMxn: Math.max(0, total - paid - pending) };
+}
+
+export function createMockPayment(tenantId: string, input: PaymentInput): PaymentRecord {
+  const appointment = getMockAppointment(tenantId, input.appointmentId);
+  if (!appointment) throw notFound();
+  if (!Number.isInteger(input.amountMxn) || input.amountMxn < 1) {
+    throw new ApiError("Revisa los datos marcados e intenta de nuevo.", 422, "VALIDACION_FALLIDA", { montoMxn: "El monto debe ser de al menos $1." });
+  }
+  if (appointment.status === "cancelled") {
+    throw new ApiError("No se puede cobrar una cita cancelada.", 409, "CONFLICTO");
+  }
+  const { availableMxn } = getMockBalance(tenantId, input.appointmentId);
+  if (input.amountMxn > availableMxn) {
+    throw new ApiError(`El cobro supera lo que falta por pagar ($${availableMxn}).`, 409, "SALDO_EXCEDIDO");
+  }
+  sequence += 1;
+  const now = new Date().toISOString();
+  const record: PaymentRecord = {
+    id: `p${sequence}`,
+    appointmentId: input.appointmentId,
+    amountMxn: input.amountMxn,
+    method: input.method,
+    status: input.status,
+    ...(input.status === "paid" ? { paidAt: now } : {}),
+    createdAt: now,
+  };
+  store(tenantId).unshift(record);
+  return copy(record);
+}
+
+export function markMockPaymentPaid(tenantId: string, id: string): PaymentRecord {
+  const item = store(tenantId).find((p) => p.id === id);
+  if (!item) throw notFound();
+  if (item.status !== "pending") throw invalidTransition();
+  item.status = "paid";
+  item.paidAt = new Date().toISOString();
+  return copy(item);
+}
+
+export function cancelMockPayment(tenantId: string, id: string, reason: string): PaymentRecord {
+  const item = store(tenantId).find((p) => p.id === id);
+  if (!item) throw notFound();
+  const motivo = reason.trim();
+  if (motivo.length < 3) {
+    throw new ApiError("Revisa los datos marcados e intenta de nuevo.", 422, "VALIDACION_FALLIDA", { motivo: "Escribe un motivo de al menos 3 letras." });
+  }
+  if (item.status === "cancelled") throw invalidTransition();
+  item.status = "cancelled";
+  item.cancelReason = motivo;
+  return copy(item);
+}
+
+export function getMockBillingSummary(tenantId: string): BillingSummary {
+  return toBillingSummary(store(tenantId), store(tenantId).filter((p) => p.status === "pending"), undefined);
 }

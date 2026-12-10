@@ -1,15 +1,26 @@
-import { useEffect, useMemo, useState } from "react";
-import { Banknote, CircleDollarSign, CreditCard, Plus, ReceiptText, Search } from "lucide-react";
-import { listPayments } from "@/api/billing";
+import { useMemo, useState } from "react";
+import { AlertCircle, Banknote, CheckCircle2, CircleDollarSign, CreditCard, Plus, ReceiptText, X } from "lucide-react";
+import { ErrorState } from "@/components/feedback/ErrorState";
 import { Badge, type BadgeTone } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
-import { Input } from "@/components/ui/Input";
-import { Modal } from "@/components/ui/Modal";
 import { useDynamicLabel } from "@/hooks/useDynamicLabel";
 import { useTenant } from "@/hooks/useTenant";
+import { useAppointmentsContext } from "@/modules/appointments/hooks";
+import type { Appointment } from "@/modules/appointments/types";
+import { cn } from "@/utils/cn";
+import { toApiError } from "@/utils/errors";
 import { formatCurrency, formatDate } from "@/utils/format";
-import { toUpperText } from "@/utils/forms";
+import { toZoned } from "@/utils/timezone";
+import { CancelPaymentModal } from "./components/CancelPaymentModal";
+import { RegisterPaymentModal } from "./components/RegisterPaymentModal";
+import {
+  useBillingSummary,
+  useCancelPayment,
+  useMarkPaymentPaid,
+  usePaymentAppointments,
+  usePaymentHistory,
+} from "./hooks";
 import {
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
@@ -24,136 +35,79 @@ const STATUS_TONE: Record<PaymentStatus, BadgeTone> = {
   cancelled: "neutral",
 };
 
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
-}
+type Notice = { tone: "success" | "error"; text: string };
 
-type PaymentForm = Omit<PaymentRecord, "id">;
-
-type PaymentFormErrors = {
-  concept?: string;
-  customerName?: string;
-  amountMxn?: string;
-};
-
-function emptyPayment(): PaymentForm {
-  return {
-    date: todayIso(),
-    concept: "",
-    customerName: "",
-    method: "cash",
-    status: "paid",
-    amountMxn: 0,
-  };
+/** Servicio y cliente del cobro, leídos de su cita. */
+function describe(payment: PaymentRecord, appointment: Appointment | null | undefined, appointmentLabel: string) {
+  if (payment.orderId) return { concept: `Orden #${payment.orderId}`, customer: "—" };
+  if (appointment) return { concept: appointment.serviceName, customer: appointment.customerName, appointment };
+  if (appointment === null) return { concept: `${appointmentLabel} #${payment.appointmentId}`, customer: "—" };
+  return { concept: "…", customer: "…" };
 }
 
 export default function BillingView() {
-  const { tenant, tenantId, role } = useTenant();
+  const { tenant, role } = useTenant();
   const t = useDynamicLabel();
-  const effectiveTenantId = tenantId ?? "barberia-elite";
+  const ctx = useAppointmentsContext();
+  // La caja es solo de admin (`cobros:*`); el menú no la muestra al staff.
   const isAdmin = role === "admin";
 
-  const [items, setItems] = useState<PaymentRecord[]>([]);
-  const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | PaymentStatus>("all");
-  const [modalOpen, setModalOpen] = useState(false);
-  const [form, setForm] = useState<PaymentForm>(emptyPayment());
-  const [formErrors, setFormErrors] = useState<PaymentFormErrors>({});
-  const [notice, setNotice] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [registerOpen, setRegisterOpen] = useState(false);
+  const [cancelling, setCancelling] = useState<PaymentRecord | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    setIsLoading(true);
-    setQuery("");
-    setStatusFilter("all");
-    setModalOpen(false);
-    setForm(emptyPayment());
-    setFormErrors({});
-    setNotice(null);
-    void listPayments(effectiveTenantId).then((data) => {
-      if (!active) return;
-      setItems(data);
-      setIsLoading(false);
-    });
-    return () => { active = false; };
-  }, [effectiveTenantId]);
+  const history = usePaymentHistory(statusFilter === "all" ? undefined : statusFilter);
+  const summary = useBillingSummary();
+  const markPaid = useMarkPaymentPaid();
+  const cancel = useCancelPayment();
+
+  const items = useMemo(() => history.data?.pages.flatMap((p) => p.items) ?? [], [history.data]);
+  const total = history.data?.pages[0]?.total ?? 0;
+  const appointments = usePaymentAppointments(items.flatMap((p) => (p.appointmentId ? [p.appointmentId] : [])));
 
   const billingLabel = t("billing", "Cobros");
   const customerLabel = t("customer", "Cliente");
+  const appointmentLabel = t("appointment", "Cita");
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return items.filter((p) => {
-      const matchesStatus = statusFilter === "all" || p.status === statusFilter;
-      const matchesQuery =
-        !q ||
-        [p.concept, p.customerName, PAYMENT_METHOD_LABELS[p.method], PAYMENT_STATUS_LABELS[p.status]]
-          .join(" ")
-          .toLowerCase()
-          .includes(q);
-      return matchesStatus && matchesQuery;
+  const describeRow = (p: PaymentRecord) => describe(p, p.appointmentId ? appointments.get(p.appointmentId) : undefined, appointmentLabel);
+
+  function handleRegistered(payment: PaymentRecord) {
+    setRegisterOpen(false);
+    setNotice({
+      tone: "success",
+      text: payment.status === "paid"
+        ? `Cobro de ${formatCurrency(payment.amountMxn)} registrado como pagado.`
+        : `Cobro de ${formatCurrency(payment.amountMxn)} registrado como pendiente.`,
     });
-  }, [items, query, statusFilter]);
-
-  const metrics = useMemo(() => {
-    const today = todayIso();
-    const todays = items.filter((p) => p.date === today);
-    const collected = todays.filter((p) => p.status === "paid").reduce((sum, p) => sum + p.amountMxn, 0);
-    const pending = todays.filter((p) => p.status === "pending").reduce((sum, p) => sum + p.amountMxn, 0);
-    const paidCount = todays.filter((p) => p.status === "paid").length;
-    const avgTicket = paidCount ? Math.round(collected / paidCount) : 0;
-    return { collected, pending, avgTicket };
-  }, [items]);
-
-  function markAsPaid(id: string) {
-    if (!isAdmin) {
-      setNotice("Solo un administrador puede registrar cambios de cobro.");
-      return;
-    }
-    setItems((prev) => prev.map((p) => (p.id === id ? { ...p, status: "paid" } : p)));
-    setNotice(null);
   }
 
-  function cancelPayment(id: string) {
-    if (!isAdmin) {
-      setNotice("No tienes permisos para cancelar cobros. Solicita apoyo a un administrador.");
-      return;
-    }
-    setItems((prev) => prev.map((p) => (p.id === id ? { ...p, status: "cancelled" } : p)));
-    setNotice(null);
+  function markAsPaid(payment: PaymentRecord) {
+    markPaid.mutate(payment.id, {
+      onSuccess: (updated) => setNotice({ tone: "success", text: `Cobro de ${formatCurrency(updated.amountMxn)} marcado como pagado.` }),
+      onError: (error) => setNotice({ tone: "error", text: toApiError(error).message }),
+    });
   }
 
-  function validateForm(next: PaymentForm): PaymentFormErrors {
-    const nextErrors: PaymentFormErrors = {};
-    if (!next.concept.trim()) nextErrors.concept = "El concepto es obligatorio.";
-    if (!next.customerName.trim()) nextErrors.customerName = `El nombre del ${customerLabel.toLowerCase()} es obligatorio.`;
-    if (!Number.isFinite(next.amountMxn) || next.amountMxn <= 0) nextErrors.amountMxn = "El monto debe ser mayor a $0 MXN.";
-    return nextErrors;
+  function confirmCancel(reason: string) {
+    if (!cancelling) return;
+    cancel.mutate(
+      { id: cancelling.id, reason },
+      {
+        onSuccess: (updated) => {
+          setCancelling(null);
+          setNotice({ tone: "success", text: `Cobro de ${formatCurrency(updated.amountMxn)} anulado. Queda en el historial con su motivo.` });
+        },
+      },
+    );
   }
 
-  function createPayment() {
-    if (!isAdmin) {
-      setNotice("Solo un administrador puede registrar cobros.");
-      return;
-    }
-    const normalized: PaymentForm = {
-      ...form,
-      concept: toUpperText(form.concept.trim()),
-      customerName: toUpperText(form.customerName.trim()),
-      amountMxn: Math.round(form.amountMxn),
-    };
-    const nextErrors = validateForm(normalized);
-    setFormErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) return;
-
-    const record: PaymentRecord = { id: `p-${Date.now()}`, ...normalized };
-    setItems((prev) => [record, ...prev]);
-    setModalOpen(false);
-    setForm(emptyPayment());
-    setFormErrors({});
-    setNotice(null);
-  }
+  const loadError = history.isError && items.length === 0 ? toApiError(history.error) : null;
+  const avgTicket = summary.data && summary.data.paidTodayCount > 0
+    ? Math.round(summary.data.collectedTodayMxn / summary.data.paidTodayCount)
+    : 0;
+  const metric = (value: number) => (summary.isLoading ? "…" : summary.isError ? "—" : formatCurrency(value));
+  const cancelSummary = cancelling ? describeRow(cancelling) : null;
 
   return (
     <div className="space-y-5">
@@ -161,146 +115,187 @@ export default function BillingView() {
         <div>
           <p className="text-xs font-medium uppercase tracking-wide text-zinc-500">{tenant?.name ?? "Caja"}</p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-zinc-900">{billingLabel}</h1>
-          <p className="mt-1 text-sm text-zinc-500">Control de ingresos, cobros pendientes y movimientos del día.</p>
+          <p className="mt-1 text-sm text-zinc-500">Lo cobrado hoy, lo pendiente y el historial de cobros de cada {appointmentLabel.toLowerCase()}.</p>
         </div>
         {isAdmin ? (
-          <Button onClick={() => { setForm(emptyPayment()); setFormErrors({}); setModalOpen(true); }} leftIcon={<Plus className="h-4 w-4" />} className="self-start">
+          <Button onClick={() => setRegisterOpen(true)} leftIcon={<Plus className="h-4 w-4" />} className="self-start">
             Registrar cobro
           </Button>
-        ) : (
-          <div className="rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-600">
-            Vista de consulta (rol staff)
-          </div>
-        )}
+        ) : null}
       </div>
 
       <div className="grid gap-3 sm:grid-cols-3">
-        <MetricCard label="Ingresos cobrados (hoy)" value={formatCurrency(metrics.collected)} icon={<CircleDollarSign className="h-4 w-4" />} tone="success" />
-        <MetricCard label="Pendiente por cobrar (hoy)" value={formatCurrency(metrics.pending)} icon={<ReceiptText className="h-4 w-4" />} tone="warning" />
-        <MetricCard label="Ticket promedio (hoy)" value={formatCurrency(metrics.avgTicket)} icon={<Banknote className="h-4 w-4" />} tone="brand" />
+        <MetricCard label="Cobrado hoy" value={metric(summary.data?.collectedTodayMxn ?? 0)} icon={<CircleDollarSign className="h-4 w-4" />} tone="success" />
+        <MetricCard
+          label="Pendiente por cobrar"
+          value={metric(summary.data?.pendingMxn ?? 0)}
+          hint={summary.data ? `${summary.data.pendingCount} ${summary.data.pendingCount === 1 ? "cobro" : "cobros"}` : undefined}
+          icon={<ReceiptText className="h-4 w-4" />}
+          tone="warning"
+        />
+        <MetricCard label="Ticket promedio (hoy)" value={metric(avgTicket)} icon={<Banknote className="h-4 w-4" />} tone="brand" />
       </div>
+
+      {notice ? (
+        <div
+          role={notice.tone === "error" ? "alert" : "status"}
+          className={cn(
+            "flex items-start gap-2 rounded-xl border px-3 py-2.5 text-sm",
+            notice.tone === "success" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-rose-200 bg-rose-50 text-rose-700",
+          )}
+        >
+          {notice.tone === "success" ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /> : <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />}
+          <p className="min-w-0 flex-1">{notice.text}</p>
+          <button type="button" onClick={() => setNotice(null)} className="rounded p-0.5 opacity-70 hover:opacity-100" aria-label="Cerrar aviso">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      ) : null}
 
       <Card className="border-zinc-200 shadow-none">
         <CardHeader className="gap-4 border-zinc-200">
           <div>
             <CardTitle className="text-zinc-900">Historial de cobros</CardTitle>
-            <p className="mt-1 text-xs text-zinc-500">{filtered.length} {filtered.length === 1 ? "movimiento" : "movimientos"}</p>
+            <p className="mt-1 text-xs text-zinc-500">
+              {history.isLoading ? "…" : `${items.length < total ? `${items.length} de ` : ""}${total} ${total === 1 ? "cobro" : "cobros"}`} · los más recientes primero
+            </p>
           </div>
-          <div className="flex w-full max-w-xl flex-col gap-2 sm:flex-row sm:items-center">
-            <div className="flex-1">
-              <Input
-                placeholder={`Buscar por concepto o ${customerLabel.toLowerCase()}...`}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                leadingIcon={<Search className="h-4 w-4" />}
-                aria-label="Buscar cobros"
-              />
-            </div>
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as "all" | PaymentStatus)}
-              className="h-10 rounded-xl border border-zinc-200 bg-white px-3 text-sm text-zinc-700 outline-none focus:border-zinc-400"
-              aria-label="Filtrar por estado"
-            >
-              <option value="all">Todos los estados</option>
-              <option value="paid">Pagado</option>
-              <option value="pending">Pendiente</option>
-              <option value="cancelled">Cancelado</option>
-            </select>
-          </div>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as "all" | PaymentStatus)}
+            className="h-10 rounded-xl border border-zinc-200 bg-white px-3 text-sm text-zinc-700 outline-none focus:border-zinc-400"
+            aria-label="Filtrar por estado"
+          >
+            <option value="all">Todos los estados</option>
+            <option value="paid">Pagados</option>
+            <option value="pending">Pendientes</option>
+            <option value="cancelled">Anulados</option>
+          </select>
         </CardHeader>
         <CardContent className="p-0">
-          {notice ? <div className="border-b border-zinc-200 bg-zinc-50 px-4 py-2 text-xs text-zinc-700">{notice}</div> : null}
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[860px] border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-zinc-200 bg-zinc-50/70 text-left">
-                  <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Fecha</th>
-                  <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Concepto</th>
-                  <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">{customerLabel}</th>
-                  <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Método</th>
-                  <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Estado</th>
-                  <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-zinc-500">Monto</th>
-                  <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-zinc-500">Acciones</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((p) => (
-                  <tr key={p.id} className="border-b border-zinc-100 last:border-0 hover:bg-zinc-50/50">
-                    <td className="px-4 py-3.5 align-top tabular-nums text-zinc-700">{formatDate(p.date)}</td>
-                    <td className="px-4 py-3.5 align-top"><p className="font-medium text-zinc-900">{p.concept}</p></td>
-                    <td className="px-4 py-3.5 align-top text-zinc-700">{p.customerName}</td>
-                    <td className="px-4 py-3.5 align-top text-zinc-700">
-                      <span className="inline-flex items-center gap-1.5"><MethodIcon method={p.method} />{PAYMENT_METHOD_LABELS[p.method]}</span>
-                    </td>
-                    <td className="px-4 py-3.5 align-top"><Badge tone={STATUS_TONE[p.status]} dot>{PAYMENT_STATUS_LABELS[p.status]}</Badge></td>
-                    <td className="px-4 py-3.5 align-top text-right font-medium tabular-nums text-zinc-900">{formatCurrency(p.amountMxn)}</td>
-                    <td className="px-4 py-3.5 align-top">
-                      <div className="flex justify-end gap-2">
-                        {p.status === "pending" ? (
-                          <>
-                            <button type="button" onClick={() => markAsPaid(p.id)} className="rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50" disabled={!isAdmin} title={isAdmin ? "Marcar como pagado" : "Solo administrador"}>Marcar pagado</button>
-                            <button type="button" onClick={() => cancelPayment(p.id)} className="rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs font-medium text-zinc-500 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50" disabled={!isAdmin} title={isAdmin ? "Cancelar cobro" : "Solo administrador"}>Cancelar</button>
-                          </>
-                        ) : (
-                          <span className="px-2.5 py-1.5 text-xs text-zinc-400">—</span>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-                {isLoading ? (
-                  <tr>
-                    <td colSpan={6} className="px-4 py-10 text-center text-sm text-zinc-500">
-                      Cargando registros...
-                    </td>
-                  </tr>
-                ) : filtered.length === 0 ? (
-                  <tr><td colSpan={7} className="px-4 py-12 text-center text-sm text-zinc-500">No hay movimientos para mostrar.</td></tr>
-                ) : null}
-              </tbody>
-            </table>
-          </div>
+          {loadError ? (
+            <ErrorState title="No pudimos cargar los cobros" message={loadError.message} onRetry={() => void history.refetch()} />
+          ) : (
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[860px] border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-zinc-200 bg-zinc-50/70 text-left">
+                      <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Fecha</th>
+                      <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Concepto</th>
+                      <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">{customerLabel}</th>
+                      <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Método</th>
+                      <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Estado</th>
+                      <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-zinc-500">Monto</th>
+                      {isAdmin ? <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-zinc-500">Acciones</th> : null}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {items.map((p) => {
+                      const row = describeRow(p);
+                      const when = toZoned(p.paidAt ?? p.createdAt, ctx.timeZone);
+                      const paying = markPaid.isPending && markPaid.variables === p.id;
+                      return (
+                        <tr key={p.id} className="border-b border-zinc-100 last:border-0 hover:bg-zinc-50/50">
+                          <td className="px-4 py-3.5 align-top tabular-nums text-zinc-700">
+                            {p.createdAt ? (
+                              <>
+                                {formatDate(when.date)}
+                                <span className="block text-[11px] text-zinc-400">{when.time}</span>
+                              </>
+                            ) : "—"}
+                          </td>
+                          <td className="px-4 py-3.5 align-top">
+                            <p className="font-medium text-zinc-900">{row.concept}</p>
+                            {row.appointment ? (
+                              <p className="text-[11px] text-zinc-500">
+                                {appointmentLabel} del {formatDate(row.appointment.date)}, {row.appointment.start}
+                              </p>
+                            ) : null}
+                          </td>
+                          <td className="px-4 py-3.5 align-top text-zinc-700">{row.customer}</td>
+                          <td className="px-4 py-3.5 align-top text-zinc-700">
+                            <span className="inline-flex items-center gap-1.5"><MethodIcon method={p.method} />{PAYMENT_METHOD_LABELS[p.method]}</span>
+                          </td>
+                          <td className="px-4 py-3.5 align-top">
+                            <Badge tone={STATUS_TONE[p.status]} dot>{PAYMENT_STATUS_LABELS[p.status]}</Badge>
+                            {p.cancelReason ? <p className="mt-1 max-w-[200px] text-[11px] text-zinc-500">{p.cancelReason}</p> : null}
+                          </td>
+                          <td className={cn("px-4 py-3.5 align-top text-right font-medium tabular-nums", p.status === "cancelled" ? "text-zinc-400 line-through" : "text-zinc-900")}>
+                            {formatCurrency(p.amountMxn)}
+                          </td>
+                          {isAdmin ? (
+                            <td className="px-4 py-3.5 align-top">
+                              <div className="flex justify-end gap-2">
+                                {p.status === "pending" ? (
+                                  <Button variant="outline" size="sm" onClick={() => markAsPaid(p)} isLoading={paying} disabled={markPaid.isPending}>
+                                    Marcar pagado
+                                  </Button>
+                                ) : null}
+                                {p.status !== "cancelled" ? (
+                                  <Button variant="ghost" size="sm" onClick={() => { cancel.reset(); setCancelling(p); }} className="text-zinc-500">
+                                    Anular
+                                  </Button>
+                                ) : (
+                                  <span className="px-2.5 py-1.5 text-xs text-zinc-400">—</span>
+                                )}
+                              </div>
+                            </td>
+                          ) : null}
+                        </tr>
+                      );
+                    })}
+                    {history.isLoading ? (
+                      <tr><td colSpan={7} className="px-4 py-10 text-center text-sm text-zinc-500">Cargando cobros...</td></tr>
+                    ) : items.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-12 text-center text-sm text-zinc-500">
+                          {statusFilter === "all"
+                            ? `Aún no hay cobros. Registra el primero desde una ${appointmentLabel.toLowerCase()}.`
+                            : "No hay cobros con ese estado."}
+                        </td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
+              </div>
+              {history.hasNextPage ? (
+                <div className="border-t border-zinc-100 p-3 text-center">
+                  <Button variant="outline" size="sm" onClick={() => void history.fetchNextPage()} isLoading={history.isFetchingNextPage}>
+                    Cargar más
+                  </Button>
+                </div>
+              ) : null}
+              {history.isError && items.length > 0 ? (
+                <p className="border-t border-zinc-100 px-4 py-3 text-center text-xs text-rose-600">{toApiError(history.error).message}</p>
+              ) : null}
+            </>
+          )}
         </CardContent>
       </Card>
 
-      <Modal
-        open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        title="Registrar cobro"
-        description="Registra un movimiento de caja en el estado local."
-        size="lg"
-        footer={<><Button variant="outline" onClick={() => setModalOpen(false)}>Cancelar</Button><Button onClick={createPayment}>Guardar</Button></>}
-      >
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Input label="Fecha" type="date" value={form.date} onChange={(e) => setForm((p) => ({ ...p, date: e.target.value }))} />
-          <Input label={`Nombre del ${customerLabel.toLowerCase()}`} value={form.customerName} onChange={(e) => setForm((p) => ({ ...p, customerName: toUpperText(e.target.value) }))} error={formErrors.customerName} placeholder={`NOMBRE DEL ${customerLabel.toUpperCase()}`} />
-          <div className="sm:col-span-2">
-            <Input label="Concepto" value={form.concept} onChange={(e) => setForm((p) => ({ ...p, concept: toUpperText(e.target.value) }))} placeholder="EJ. CORTE + BARBA" error={formErrors.concept} />
-          </div>
-          <label className="block">
-            <span className="mb-1.5 block text-sm font-medium text-zinc-700">Método de pago</span>
-            <select value={form.method} onChange={(e) => setForm((p) => ({ ...p, method: e.target.value as PaymentMethod }))} className="h-10 w-full rounded-xl border border-zinc-200 bg-white px-3 text-sm text-zinc-900 outline-none focus:border-zinc-400">
-              <option value="cash">Efectivo</option>
-              <option value="card">Tarjeta</option>
-              <option value="transfer">Transferencia</option>
-            </select>
-          </label>
-          <label className="block">
-            <span className="mb-1.5 block text-sm font-medium text-zinc-700">Estado</span>
-            <select value={form.status} onChange={(e) => setForm((p) => ({ ...p, status: e.target.value as PaymentStatus }))} className="h-10 w-full rounded-xl border border-zinc-200 bg-white px-3 text-sm text-zinc-900 outline-none focus:border-zinc-400">
-              <option value="paid">Pagado</option>
-              <option value="pending">Pendiente</option>
-            </select>
-          </label>
-          <Input label="Monto (MXN)" type="number" min={1} step={10} value={String(form.amountMxn)} onChange={(e) => setForm((p) => ({ ...p, amountMxn: Number(e.target.value) }))} error={formErrors.amountMxn} />
-        </div>
-      </Modal>
+      {registerOpen ? (
+        <RegisterPaymentModal
+          open={registerOpen}
+          appointmentLabel={appointmentLabel}
+          onClose={() => setRegisterOpen(false)}
+          onSaved={handleRegistered}
+        />
+      ) : null}
+
+      <CancelPaymentModal
+        payment={cancelling}
+        summary={cancelSummary ? `${cancelSummary.concept} · ${cancelSummary.customer}` : ""}
+        isSaving={cancel.isPending}
+        error={cancel.isError ? toApiError(cancel.error).fields?.motivo ?? toApiError(cancel.error).message : null}
+        onClose={() => setCancelling(null)}
+        onConfirm={confirmCancel}
+      />
     </div>
   );
 }
 
-function MetricCard({ label, value, icon, tone }: { label: string; value: string; icon: React.ReactNode; tone: "success" | "warning" | "brand" }) {
+function MetricCard({ label, value, hint, icon, tone }: { label: string; value: string; hint?: string; icon: React.ReactNode; tone: "success" | "warning" | "brand" }) {
   const styles = {
     success: { icon: "bg-emerald-50 text-emerald-600 border-emerald-100", bar: "bg-emerald-400" },
     warning: { icon: "bg-amber-50 text-amber-600 border-amber-100", bar: "bg-amber-400" },
@@ -313,6 +308,7 @@ function MetricCard({ label, value, icon, tone }: { label: string; value: string
         <div>
           <p className="text-xs font-medium uppercase tracking-wide text-zinc-500">{label}</p>
           <p className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-zinc-900">{value}</p>
+          {hint ? <p className="mt-0.5 text-xs text-zinc-500">{hint}</p> : null}
         </div>
         <span className={`flex h-9 w-9 items-center justify-center rounded-lg border ${styles.icon}`}>{icon}</span>
       </CardContent>

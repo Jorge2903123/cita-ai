@@ -1,4 +1,4 @@
-import { Building2, Scissors, Stethoscope, Wrench, X } from "lucide-react";
+import { Building2, Scissors, Settings, Stethoscope, Wrench, X } from "lucide-react";
 import { NavLink } from "react-router-dom";
 import { APP_ENV } from "@/config/env";
 import { useDynamicLabel } from "@/hooks/useDynamicLabel";
@@ -118,7 +118,7 @@ export function Sidebar({ open, onClose }: SidebarProps) {
                       />
                       <Icon className={cn("h-4 w-4 shrink-0", isActive ? "text-[var(--tenant-primary)]" : "text-zinc-400 group-hover:text-zinc-600")} />
                       <span className="truncate">
-                        {label(definition.labelKey, humanize(module))}
+                        {label(definition.labelKey, definition.labelFallback ?? humanize(module))}
                       </span>
                     </>
                   )}
@@ -127,6 +127,30 @@ export function Sidebar({ open, onClose }: SidebarProps) {
             })}
           </nav>
         </div>
+
+        {role === "admin" ? (
+          <div className="border-t border-zinc-200 px-3 py-2">
+            <NavLink
+              to={`${basePath}/configuracion`}
+              onClick={onClose}
+              className={({ isActive }) =>
+                cn(
+                  "flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition",
+                  isActive
+                    ? "bg-[var(--tenant-primary-soft)] font-medium text-[var(--tenant-primary)]"
+                    : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900",
+                )
+              }
+            >
+              {({ isActive }) => (
+                <>
+                  <Settings className={cn("h-4 w-4 shrink-0", isActive ? "text-[var(--tenant-primary)]" : "text-zinc-400")} />
+                  <span>Configuración</span>
+                </>
+              )}
+            </NavLink>
+          </div>
+        ) : null}
 
         <div className="border-t border-zinc-200 px-4 py-4">
           <div className="px-1">

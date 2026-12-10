@@ -1,13 +1,11 @@
 import { APP_ENV } from "@/config/env";
-import type {
-  BootstrapResponse,
-  RawBootstrapResponse,
-} from "@/types/tenant";
+import type { BootstrapResponse } from "@/types/tenant";
 import {
   ApiError,
   BootstrapFormatError,
   TenantNotFoundError,
 } from "@/utils/errors";
+import { parseBootstrapV1, toTenantConfig } from "./adapters/platform";
 import { fetchMockBootstrap } from "./mock/bootstrap";
 import { apiClient } from "./client";
 import { setApiContext } from "./runtime";
@@ -16,22 +14,7 @@ export interface FetchBootstrapOptions {
   token?: string | null;
 }
 
-function normalizeBootstrap(raw: RawBootstrapResponse): BootstrapResponse {
-  const tenant = raw.tenant ?? raw.schema_config;
-
-  if (!tenant) {
-    throw new BootstrapFormatError();
-  }
-
-  const session =
-    raw.session ??
-    (raw.user && raw.access_token
-      ? { access_token: raw.access_token, user: raw.user }
-      : undefined);
-
-  return session ? { tenant, session } : { tenant };
-}
-
+/** `GET /bootstrap/{slug}` (operationId `obtenerBootstrap`): público, sin sesión. */
 export async function fetchBootstrap(
   tenantId: string,
   options: FetchBootstrapOptions = {},
@@ -43,13 +26,19 @@ export async function fetchBootstrap(
   }
 
   try {
-    const { data } = await apiClient.get<RawBootstrapResponse>(
+    const { data } = await apiClient.get<unknown>(
       `/bootstrap/${encodeURIComponent(tenantId)}`,
     );
 
-    return normalizeBootstrap(data);
+    const bootstrap = parseBootstrapV1(data);
+    if (!bootstrap) {
+      throw new BootstrapFormatError();
+    }
+
+    return { tenant: toTenantConfig(bootstrap) };
   } catch (error) {
-    if (error instanceof ApiError && error.status === 404) {
+    // 404: el negocio no existe o está desactivado. 422: el slug no tiene un formato válido.
+    if (error instanceof ApiError && (error.status === 404 || error.status === 422)) {
       throw new TenantNotFoundError(tenantId);
     }
 

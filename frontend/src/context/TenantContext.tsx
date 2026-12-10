@@ -18,7 +18,9 @@ import { TenantNotFoundError } from "@/utils/errors";
 import {
   applyTenantTheme,
   isAuthRoute,
+  isPublicRoute,
   resolveTenantId,
+  sessionBelongsToTenant,
 } from "@/utils/tenant";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -41,7 +43,8 @@ export function TenantProvider({ children }: { children: ReactNode }) {
   const { session, hydrateSession, canHydrateFromBootstrap } = useAuth();
   const tenantId =
     resolveTenantId(location) || APP_ENV.defaultTenant || null;
-  const isAuthPage = isAuthRoute(location.pathname);
+  // En login y en las páginas públicas no se carga el bootstrap.
+  const isAuthPage = isAuthRoute(location.pathname) || isPublicRoute(location.pathname);
 
   const bootstrapQuery = useQuery<BootstrapResponse, Error>({
     queryKey: ["tenant-bootstrap", tenantId],
@@ -70,8 +73,11 @@ export function TenantProvider({ children }: { children: ReactNode }) {
   });
 
   const bootstrapSession = bootstrapQuery.data?.session;
+  const tenantSession = sessionBelongsToTenant(session, tenantId, APP_ENV.useMockApi)
+    ? session
+    : null;
   const effectiveSession =
-    session ?? (canHydrateFromBootstrap ? bootstrapSession : null);
+    tenantSession ?? (canHydrateFromBootstrap ? bootstrapSession : null);
 
   useEffect(() => {
     if (bootstrapSession) {

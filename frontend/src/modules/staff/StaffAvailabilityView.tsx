@@ -1,19 +1,26 @@
 import { useEffect, useMemo, useState } from "react";
-import { CalendarClock, CheckCircle2, Clock3, Copy, Link2, QrCode, UserRound } from "lucide-react";
-import { loadStaffAvailability, saveStaffAvailability } from "@/api/staffAvailability";
+import { AlertCircle, CheckCircle2, Pencil, Plus, QrCode, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
+import { ErrorState } from "@/components/feedback/ErrorState";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
+import { useAuth } from "@/hooks/useAuth";
 import { useDynamicLabel } from "@/hooks/useDynamicLabel";
 import { useTenant } from "@/hooks/useTenant";
 import { cn } from "@/utils/cn";
-import { STAFF_STATUS_LABELS, type StaffAvailability, type StaffAvailabilityStatus } from "./types";
+import { toApiError } from "@/utils/errors";
+import { ScheduleSummary, SimpleScheduleEditor } from "./components/SimpleScheduleEditor";
+import { StaffAccessSection } from "./components/StaffAccessSection";
+import { StaffFormModal } from "./components/StaffFormModal";
+import { StaffQrCard } from "./components/StaffQrCard";
+import { StaffStatusPicker } from "./components/StaffStatusPicker";
+import { TeamAccessPanel } from "./components/TeamAccessPanel";
+import { useReplaceStaffSchedule, useSetStaffActive, useSetStaffStatus, useStaffList } from "./hooks";
+import { STAFF_STATUS_LABELS, type StaffAvailabilityStatus, type StaffMember, type StaffQrLink } from "./types";
 
-const DAY_LABELS = ["DOM", "LUN", "MAR", "MIÉ", "JUE", "VIE", "SÁB"];
-function normalizeId(value: string | null): string {
-  return (value ?? "").trim();
-}
+type Notice = { tone: "success" | "error"; text: string };
+type Tab = "availability" | "access";
 
 function statusTone(status: StaffAvailabilityStatus) {
   if (status === "available") return "success" as const;
@@ -21,117 +28,103 @@ function statusTone(status: StaffAvailabilityStatus) {
   return "neutral" as const;
 }
 
-function makeQrMatrix(seed: string): boolean[][] {
-  const size = 21;
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i += 1) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  const rand = () => {
-    h ^= h << 13; h ^= h >>> 17; h ^= h << 5;
-    return ((h >>> 0) % 1000) / 1000;
-  };
-  const m: boolean[][] = Array.from({ length: size }, () => Array.from({ length: size }, () => false));
-  const placeFinder = (r: number, c: number) => {
-    for (let y = -1; y <= 7; y += 1) {
-      for (let x = -1; x <= 7; x += 1) {
-        const rr = r + y; const cc = c + x;
-        if (rr < 0 || cc < 0 || rr >= size || cc >= size) continue;
-        const outer = y === -1 || y === 7 || x === -1 || x === 7;
-        const border = y === 0 || y === 6 || x === 0 || x === 6;
-        const center = y >= 2 && y <= 4 && x >= 2 && x <= 4;
-        const row = m[rr];
-        if (!row) continue;
-        row[cc] = !outer && (border || center);
-      }
-    }
-  };
-  placeFinder(0, 0);
-  placeFinder(0, size - 7);
-  placeFinder(size - 7, 0);
-  for (let i = 8; i < size - 8; i += 1) {
-    const on = i % 2 === 0;
-    const row6 = m[6];
-    const rowI = m[i];
-    if (row6) row6[i] = on;
-    if (rowI) rowI[6] = on;
-  }
-  for (let r = 0; r < size; r += 1) {
-    for (let c = 0; c < size; c += 1) {
-      const row = m[r];
-      if (!row) continue;
-      const inFinder = (r <= 8 && c <= 8) || (r <= 8 && c >= size - 8) || (r >= size - 8 && c <= 8);
-      if (inFinder || row[c]) continue;
-      row[c] = rand() > 0.62;
-    }
-  }
-  return m;
-}
-
 export default function StaffAvailabilityView() {
-  const { tenant, tenantId, role } = useTenant();
+  const { tenant, role } = useTenant();
+  const { session } = useAuth();
   const t = useDynamicLabel();
   const [searchParams] = useSearchParams();
-  const effectiveTenantId = tenantId ?? "barberia-elite";
-  const [items, setItems] = useState<StaffAvailability[]>([]);
-  const [selectedId, setSelectedId] = useState<string>("");
-  const [copied, setCopied] = useState(false);
-  const [isLoading, setIsLoading] = useState(true);
+  // Alta, edición, estado, horario, baja y QR: permisos `profesionales:*`, solo admin por defecto.
+  // El staff solo tiene `profesionales:read`: ve al equipo y cambia lo suyo con su QR.
+  const canManage = role === "admin";
+  const ownProfessionalId = session?.user.professional_id ?? null;
+
+  const staff = useStaffList();
+  const setStatus = useSetStaffStatus();
+  const setSchedule = useReplaceStaffSchedule();
+  const setActive = useSetStaffActive();
+
+  const [selectedId, setSelectedId] = useState("");
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<StaffMember | null>(null);
+  const [confirmDeactivate, setConfirmDeactivate] = useState(false);
+  const [qrLinks, setQrLinks] = useState<Record<string, StaffQrLink>>({});
+  const [notice, setNotice] = useState<Notice | null>(null);
+  // "Accesos" (usuarios con correo y contraseña) vive aquí, solo para admin (decisión del 2026-12-09).
+  const [tab, setTab] = useState<Tab>(searchParams.get("tab") === "accesos" ? "access" : "availability");
+
+  // Activos primero; el staff no ve a los desactivados.
+  const items = useMemo(() => {
+    const all = staff.data ?? [];
+    const visible = canManage ? all : all.filter((m) => m.active);
+    return [...visible.filter((m) => m.active), ...visible.filter((m) => !m.active)];
+  }, [staff.data, canManage]);
+
+  const requestedId = (searchParams.get("staff") ?? "").trim();
+  const selected =
+    items.find((m) => m.id === selectedId)
+    ?? items.find((m) => m.id === requestedId)
+    ?? items.find((m) => m.id === ownProfessionalId)
+    ?? items[0]
+    ?? null;
 
   useEffect(() => {
-    let active = true;
-    setIsLoading(true);
-    void loadStaffAvailability(effectiveTenantId).then((next) => {
-      if (!active) return;
-      setItems(next);
-      const requested = normalizeId(searchParams.get("staff"));
-      setSelectedId((prev) => {
-        if (requested && next.some((n) => n.id === requested)) return requested;
-        if (next.some((n) => n.id === prev)) return prev;
-        return next[0]?.id ?? "";
-      });
-      setCopied(false);
-      setIsLoading(false);
-    });
-    return () => { active = false; };
-  }, [effectiveTenantId, searchParams]);
+    setConfirmDeactivate(false);
+    setStatus.reset();
+    setSchedule.reset();
+    setActive.reset();
+    // Al cambiar de profesional se limpian errores y confirmaciones del anterior.
+  }, [selected?.id]);
 
-  useEffect(() => {
-    if (isLoading || items.length === 0) return;
-    void saveStaffAvailability(effectiveTenantId, items);
-  }, [effectiveTenantId, items, isLoading]);
-
-  const selected = items.find((i) => i.id === selectedId) ?? items[0] ?? null;
   const professionalLabel = t("professional", "Profesional");
-  const quickLink = useMemo(() => {
-    const origin = typeof window !== "undefined" ? window.location.origin : "https://citaai.local";
-    const base = `/t/${encodeURIComponent(effectiveTenantId)}/staff-availability?staff=${encodeURIComponent(selected?.id ?? "")}`;
-    return `${origin}${base}`;
-  }, [effectiveTenantId, selected?.id]);
-  const qr = useMemo(() => makeQrMatrix(`${effectiveTenantId}|${selected?.id ?? "none"}|${quickLink}`), [effectiveTenantId, selected?.id, quickLink]);
+  const appointmentsLabel = t("appointments", "Citas").toLowerCase();
 
-  function patchSelected(patch: Partial<StaffAvailability>) {
-    if (!selected) return;
-    setItems((prev) => prev.map((it) => (it.id === selected.id ? { ...it, ...patch } : it)));
+  function openCreate() {
+    setEditing(null);
+    setFormOpen(true);
   }
 
-  function toggleDay(day: number) {
-    if (!selected) return;
-    const has = selected.activeDays.includes(day);
-    const nextDays = (has ? selected.activeDays.filter((d) => d !== day) : [...selected.activeDays, day]).sort((a, b) => a - b);
-    patchSelected({ activeDays: nextDays });
+  function handleSaved(member: StaffMember, created: boolean) {
+    setFormOpen(false);
+    setEditing(null);
+    if (created) setSelectedId(member.id);
+    setNotice({
+      tone: "success",
+      text: created ? `${member.name} quedó en tu equipo. Ahora marca sus días y horas.` : `Cambios de ${member.name} guardados.`,
+    });
   }
 
-  async function copyLink() {
-    try {
-      await navigator.clipboard.writeText(quickLink);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      setCopied(false);
-    }
+  function changeStatus(member: StaffMember, status: StaffAvailabilityStatus) {
+    setStatus.mutate({ id: member.id, status });
   }
+
+  function saveSchedule(member: StaffMember, schedule: StaffMember["schedule"]) {
+    setSchedule.mutate(
+      { id: member.id, schedule },
+      { onSuccess: () => setNotice({ tone: "success", text: `Horario de ${member.name} guardado. Las ${appointmentsLabel} ya agendadas no cambian.` }) },
+    );
+  }
+
+  function toggleActive(member: StaffMember) {
+    const nextActive = !member.active;
+    setActive.mutate(
+      { id: member.id, active: nextActive },
+      {
+        onSuccess: (updated) => {
+          setConfirmDeactivate(false);
+          setNotice({
+            tone: "success",
+            text: nextActive
+              ? `${updated.name} está activo de nuevo y puede recibir ${appointmentsLabel}.`
+              : `${updated.name} quedó desactivado: ya no recibe ${appointmentsLabel} nuevas y su QR no funciona mientras siga así.`,
+          });
+        },
+      },
+    );
+  }
+
+  const loadError = staff.isError && items.length === 0 ? toApiError(staff.error) : null;
+  const statusError = setStatus.isError ? toApiError(setStatus.error).message : null;
+  const activeError = setActive.isError ? toApiError(setActive.error).message : null;
 
   return (
     <div className="space-y-5">
@@ -140,193 +133,273 @@ export default function StaffAvailabilityView() {
           <p className="text-xs font-semibold uppercase tracking-[0.14em] text-zinc-500">{tenant?.name ?? "Equipo"}</p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-zinc-900">Disponibilidad del equipo</h1>
           <p className="mt-1 text-sm text-zinc-500">
-            Registra y consulta la disponibilidad de {professionalLabel.toLowerCase()}s de forma simple (mock local por negocio).
+            {canManage
+              ? `Quién atiende, cuándo trabaja y cómo está ahora. Con esto se ofrecen las horas al agendar.`
+              : `Consulta el estado y el horario del equipo.`}
           </p>
         </div>
-        <div className="inline-flex items-center gap-2 self-start rounded-lg border border-zinc-200/90 bg-white/80 px-3 py-2 text-xs text-zinc-600">
-          <CheckCircle2 className="h-4 w-4 text-[var(--tenant-primary)]" />
-          {role === "staff" ? "Vista rápida para staff" : "Administración de disponibilidad"}
-        </div>
+        {canManage && tab === "availability" ? (
+          <Button onClick={openCreate} leftIcon={<Plus className="h-4 w-4" />} className="self-start">
+            Agregar {professionalLabel.toLowerCase()}
+          </Button>
+        ) : null}
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
+      {notice ? (
+        <div
+          role={notice.tone === "error" ? "alert" : "status"}
+          className={cn(
+            "flex items-start gap-2 rounded-xl border px-3 py-2.5 text-sm",
+            notice.tone === "success" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-rose-200 bg-rose-50 text-rose-700",
+          )}
+        >
+          {notice.tone === "success" ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /> : <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />}
+          <p className="min-w-0 flex-1">{notice.text}</p>
+          <button type="button" onClick={() => setNotice(null)} className="rounded p-0.5 opacity-70 hover:opacity-100" aria-label="Cerrar aviso">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      ) : null}
+
+      {canManage ? (
+        <div role="tablist" aria-label="Secciones del equipo" className="inline-flex rounded-lg border border-zinc-200 bg-white p-0.5">
+          {([["availability", "Disponibilidad"], ["access", "Accesos"]] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              onClick={() => setTab(key)}
+              className={cn(
+                "rounded-md px-3 py-1.5 text-xs font-medium transition-all",
+                tab === key ? "bg-zinc-900 text-white shadow-sm" : "text-zinc-600 hover:text-zinc-900",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {canManage && tab === "access" ? (
+        staff.isLoading ? (
+          <Card className="border-zinc-200/90 shadow-none">
+            <CardContent className="py-10 text-center text-sm text-zinc-500">Cargando equipo...</CardContent>
+          </Card>
+        ) : (
+          <TeamAccessPanel
+            staff={staff.data ?? []}
+            professionalLabel={professionalLabel}
+            onNotice={setNotice}
+            onOpenStaff={(staffId) => { setSelectedId(staffId); setTab("availability"); }}
+          />
+        )
+      ) : null}
+
+      {!canManage ? (
+        <div className="flex items-start gap-2 rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-sm text-zinc-600">
+          <QrCode className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tenant-primary)]" />
+          <p>Para cambiar tu estado o tu horario, abre tu QR. Si no lo tienes, pídeselo al administrador del negocio.</p>
+        </div>
+      ) : null}
+
+      {tab === "access" && canManage ? null : staff.isLoading ? (
         <Card className="border-zinc-200/90 shadow-none">
-          <CardHeader className="border-zinc-200/80 bg-white px-4 py-3">
-            <div>
-              <CardTitle className="text-sm font-semibold text-zinc-900">Equipo</CardTitle>
-              <p className="mt-0.5 text-xs text-zinc-500">Selecciona un perfil para editar su disponibilidad.</p>
-            </div>
-          </CardHeader>
-          <CardContent className="p-2">
-            <div className="space-y-1">
-              {items.map((member) => {
-                const active = member.id === selected?.id;
-                return (
-                  <button
-                    key={member.id}
-                    type="button"
-                    onClick={() => setSelectedId(member.id)}
-                    className={cn(
-                      "flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-all",
-                      active
-                        ? "border-[color-mix(in_srgb,var(--tenant-primary)_25%,white)] bg-[var(--tenant-primary-soft)]/60"
-                        : "border-transparent hover:border-zinc-200 hover:bg-zinc-50",
-                    )}
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-zinc-900">{member.name}</p>
-                      <p className="mt-0.5 text-[11px] text-zinc-500">{member.roleLabel}</p>
-                    </div>
-                    <Badge tone={statusTone(member.status)} dot>{STAFF_STATUS_LABELS[member.status]}</Badge>
-                  </button>
-                );
-              })}
-              {isLoading ? <p className="px-2 py-6 text-center text-sm text-zinc-500">Cargando equipo...</p> : null}
-              {!isLoading && items.length === 0 ? <p className="px-2 py-6 text-center text-sm text-zinc-500">No hay personal configurado.</p> : null}
-            </div>
+          <CardContent className="py-10 text-center text-sm text-zinc-500">Cargando equipo...</CardContent>
+        </Card>
+      ) : loadError ? (
+        <ErrorState title="No pudimos cargar a tu equipo" message={loadError.message} onRetry={() => void staff.refetch()} />
+      ) : items.length === 0 ? (
+        <Card className="border-zinc-200/90 shadow-none">
+          <CardContent className="py-12 text-center">
+            <p className="text-sm font-medium text-zinc-700">Aún no hay {professionalLabel.toLowerCase()}s en tu equipo.</p>
+            <p className="mt-1 text-xs text-zinc-500">
+              {canManage
+                ? `Agrega al primero: sin ${professionalLabel.toLowerCase()}s no se pueden agendar ${appointmentsLabel}.`
+                : "Pide al administrador del negocio que dé de alta al equipo."}
+            </p>
+            {canManage ? (
+              <Button size="sm" className="mt-4" onClick={openCreate} leftIcon={<Plus className="h-4 w-4" />}>
+                Agregar {professionalLabel.toLowerCase()}
+              </Button>
+            ) : null}
           </CardContent>
         </Card>
-
-        <div className="space-y-4">
+      ) : (
+        <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
           <Card className="border-zinc-200/90 shadow-none">
-            <CardHeader className="gap-3 border-zinc-200/80 bg-gradient-to-r from-white to-[var(--tenant-primary-soft)]/30 px-4 py-3 sm:px-5">
-              <div className="min-w-0">
-                <CardTitle className="text-base font-semibold tracking-tight text-zinc-900">
-                  {selected ? selected.name : "Sin selección"}
-                </CardTitle>
+            <CardHeader className="border-zinc-200/80 bg-white px-4 py-3">
+              <div>
+                <CardTitle className="text-sm font-semibold text-zinc-900">Equipo</CardTitle>
                 <p className="mt-0.5 text-xs text-zinc-500">
-                  {selected ? `${selected.roleLabel} · Configura horario y estado` : "Selecciona un perfil del equipo."}
+                  {canManage ? "Elige a alguien para ver y cambiar su disponibilidad." : "Elige a alguien para ver su horario."}
                 </p>
               </div>
-              {selected ? <Badge tone={statusTone(selected.status)} dot>{STAFF_STATUS_LABELS[selected.status]}</Badge> : null}
             </CardHeader>
-            <CardContent className="space-y-4 p-4 sm:p-5">
-              {!selected ? (
-                <p className="text-sm text-zinc-500">No hay un perfil seleccionado.</p>
-              ) : (
-                <>
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <label className="block">
-                      <span className="mb-1.5 block text-sm font-medium text-zinc-700">Estado actual</span>
-                      <select
-                        value={selected.status}
-                        onChange={(e) => patchSelected({ status: e.target.value as StaffAvailabilityStatus })}
-                        className="h-10 w-full rounded-xl border border-zinc-200 bg-white px-3 text-sm text-zinc-900 outline-none transition focus:border-[var(--tenant-primary)] focus:ring-2 focus:ring-[var(--tenant-primary-soft)]"
-                      >
-                        <option value="available">Disponible</option>
-                        <option value="break">Descansando</option>
-                        <option value="off">No disponible</option>
-                      </select>
-                    </label>
-                    <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 px-3 py-2.5">
-                      <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">Resumen</p>
-                      <p className="mt-1 text-sm text-zinc-800">
-                        <span className="font-medium">{STAFF_STATUS_LABELS[selected.status]}</span>
-                        <span className="mx-2 text-zinc-300">·</span>
-                        <span className="tabular-nums">{selected.start} - {selected.end}</span>
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <label className="block">
-                      <span className="mb-1.5 block text-sm font-medium text-zinc-700">Hora de entrada</span>
-                      <input type="time" value={selected.start} onChange={(e) => patchSelected({ start: e.target.value })} className="h-10 w-full rounded-xl border border-zinc-200 bg-white px-3 text-sm text-zinc-900 outline-none transition focus:border-[var(--tenant-primary)] focus:ring-2 focus:ring-[var(--tenant-primary-soft)]" />
-                    </label>
-                    <label className="block">
-                      <span className="mb-1.5 block text-sm font-medium text-zinc-700">Hora de salida</span>
-                      <input type="time" value={selected.end} onChange={(e) => patchSelected({ end: e.target.value })} className="h-10 w-full rounded-xl border border-zinc-200 bg-white px-3 text-sm text-zinc-900 outline-none transition focus:border-[var(--tenant-primary)] focus:ring-2 focus:ring-[var(--tenant-primary-soft)]" />
-                    </label>
-                  </div>
-
-                  <div>
-                    <p className="mb-2 text-sm font-medium text-zinc-700">Días activos</p>
-                    <div className="flex flex-wrap gap-2">
-                      {DAY_LABELS.map((label, day) => {
-                        const active = selected.activeDays.includes(day);
-                        return (
-                          <button
-                            key={label}
-                            type="button"
-                            onClick={() => toggleDay(day)}
-                            className={cn(
-                              "rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-all",
-                              active
-                                ? "border-[var(--tenant-primary)] bg-[var(--tenant-primary-soft)] text-[var(--tenant-primary)]"
-                                : "border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:bg-zinc-50",
-                            )}
-                          >
-                            {label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <p className="mt-2 text-xs text-zinc-500">Estos datos se usan como referencia visual al agendar citas.</p>
-                  </div>
-                </>
-              )}
+            <CardContent className="p-2">
+              <div className="space-y-1">
+                {items.map((member) => {
+                  const active = member.id === selected?.id;
+                  return (
+                    <button
+                      key={member.id}
+                      type="button"
+                      onClick={() => setSelectedId(member.id)}
+                      className={cn(
+                        "flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-all",
+                        active
+                          ? "border-[color-mix(in_srgb,var(--tenant-primary)_25%,white)] bg-[var(--tenant-primary-soft)]/60"
+                          : "border-transparent hover:border-zinc-200 hover:bg-zinc-50",
+                        !member.active && "opacity-70",
+                      )}
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-zinc-900">
+                          {member.name}
+                          {member.id === ownProfessionalId ? <span className="ml-1.5 text-[11px] font-normal text-zinc-500">(tú)</span> : null}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-zinc-500">{member.roleLabel || professionalLabel.toUpperCase()}</p>
+                      </div>
+                      {member.active ? (
+                        <Badge tone={statusTone(member.status)} dot>{STAFF_STATUS_LABELS[member.status]}</Badge>
+                      ) : (
+                        <Badge tone="neutral">Desactivado</Badge>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              {staff.isError ? <p className="px-2 py-2 text-center text-xs text-rose-600">{toApiError(staff.error).message}</p> : null}
             </CardContent>
           </Card>
 
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
-            <Card className="border-zinc-200/90 shadow-none">
-              <CardHeader className="border-zinc-200/80 bg-white px-4 py-3">
-                <div>
-                  <CardTitle className="text-sm font-semibold text-zinc-900">Acceso rápido por QR (simulación)</CardTitle>
-                  <p className="mt-0.5 text-xs text-zinc-500">Escanea o abre el enlace directo para registrar disponibilidad sin fricción.</p>
-                </div>
-              </CardHeader>
-              <CardContent className="space-y-3 p-4 sm:p-5">
-                <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3">
-                  <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">Enlace directo del empleado</p>
-                  <p className="mt-1 break-all text-xs text-zinc-700">{quickLink}</p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button variant="outline" size="sm" onClick={copyLink} leftIcon={<Copy className="h-3.5 w-3.5" />}>
-                    {copied ? "Copiado" : "Copiar enlace"}
-                  </Button>
-                  <a href={quickLink} className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50">
-                    <Link2 className="h-3.5 w-3.5" /> Abrir acceso
-                  </a>
-                </div>
-                <div className="rounded-lg border border-dashed border-zinc-200 bg-white px-3 py-2 text-[11px] text-zinc-500">
-                  <span className="font-medium text-zinc-700">Tip demo:</span> comparte este QR/enlace con el {professionalLabel.toLowerCase()} para que actualice su horario al inicio del turno.
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card className="border-zinc-200/90 shadow-none">
-              <CardContent className="flex flex-col items-center justify-center p-4 sm:p-5">
-                <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-[color-mix(in_srgb,var(--tenant-primary)_18%,white)] bg-[var(--tenant-primary-soft)] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--tenant-primary)]">
-                  <QrCode className="h-3.5 w-3.5" /> QR rápido
-                </div>
-                <div className="rounded-xl border border-zinc-200 bg-white p-2 shadow-sm">
-                  <div className="grid gap-[2px]" style={{ gridTemplateColumns: `repeat(${qr.length}, 6px)` }}>
-                    {qr.flatMap((row, r) => row.map((cell, c) => (
-                      <span key={`${r}-${c}`} className={cn("h-[6px] w-[6px] rounded-[1px]", cell ? "bg-zinc-900" : "bg-white")} />
-                    )))}
+          {selected ? (
+            <div className="space-y-4">
+              <Card className="border-zinc-200/90 shadow-none">
+                <CardHeader className="gap-3 border-zinc-200/80 bg-gradient-to-r from-white to-[var(--tenant-primary-soft)]/30 px-4 py-3 sm:px-5">
+                  <div className="min-w-0">
+                    <CardTitle className="text-base font-semibold tracking-tight text-zinc-900">{selected.name}</CardTitle>
+                    <p className="mt-0.5 text-xs text-zinc-500">{selected.roleLabel || professionalLabel.toUpperCase()}</p>
                   </div>
-                </div>
-                <p className="mt-3 text-center text-xs font-medium text-zinc-800">{selected?.name ?? "PERSONAL"}</p>
-                <p className="mt-0.5 text-center text-[11px] text-zinc-500">Escaneo simulado · acceso directo</p>
-              </CardContent>
-            </Card>
-          </div>
-        </div>
-      </div>
+                  <div className="flex items-center gap-2">
+                    {selected.active ? (
+                      <Badge tone={statusTone(selected.status)} dot>{STAFF_STATUS_LABELS[selected.status]}</Badge>
+                    ) : (
+                      <Badge tone="neutral">Desactivado</Badge>
+                    )}
+                    {canManage ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => { setEditing(selected); setFormOpen(true); }}
+                        leftIcon={<Pencil className="h-3.5 w-3.5" />}
+                      >
+                        Editar
+                      </Button>
+                    ) : null}
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-5 p-4 sm:p-5">
+                  {selected.active ? (
+                    <section>
+                      <p className="mb-2 text-sm font-medium text-zinc-700">Estado ahora</p>
+                      {canManage ? (
+                        <>
+                          <StaffStatusPicker
+                            value={selected.status}
+                            onChange={(status) => changeStatus(selected, status)}
+                            pending={setStatus.isPending ? setStatus.variables?.status ?? null : null}
+                            disabled={setStatus.isPending}
+                          />
+                          <p className="mt-2 text-xs text-zinc-500">"No disponible" lo saca de las horas libres al agendar.</p>
+                        </>
+                      ) : (
+                        <p className="text-sm text-zinc-800">{STAFF_STATUS_LABELS[selected.status]}</p>
+                      )}
+                      {statusError ? (
+                        <p role="alert" className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{statusError}</p>
+                      ) : null}
+                    </section>
+                  ) : null}
 
-      <Card className="border-zinc-200/90 shadow-none">
-        <CardContent className="flex flex-col gap-2 p-4 text-xs text-zinc-600 sm:flex-row sm:items-center sm:justify-between">
-          <div className="inline-flex items-center gap-2">
-            <UserRound className="h-4 w-4 text-zinc-400" />
-            <span>El nombre y estado se guardan en MAYÚSCULAS/valores controlados para mantener consistencia operativa.</span>
-          </div>
-          <div className="inline-flex items-center gap-2 text-zinc-500">
-            <CalendarClock className="h-4 w-4" />
-            <span className="inline-flex items-center gap-1"><Clock3 className="h-3.5 w-3.5" /> Actualización local inmediata</span>
-          </div>
-        </CardContent>
-      </Card>
+                  <section>
+                    <p className="mb-2 text-sm font-medium text-zinc-700">Horario semanal</p>
+                    {canManage && selected.active ? (
+                      <SimpleScheduleEditor
+                        schedule={selected.schedule}
+                        resetKey={selected.id}
+                        onSave={(schedule) => saveSchedule(selected, schedule)}
+                        isSaving={setSchedule.isPending}
+                        error={setSchedule.isError ? toApiError(setSchedule.error) : null}
+                      />
+                    ) : (
+                      <ScheduleSummary schedule={selected.schedule} />
+                    )}
+                  </section>
+
+                  {canManage ? (
+                    <section className="space-y-2 border-t border-zinc-100 pt-4">
+                      {selected.active ? (
+                        confirmDeactivate ? (
+                          <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-800">
+                            <p>
+                              Ya no recibirá {appointmentsLabel} nuevas y su QR no funcionará hasta que lo reactives. Si tiene {appointmentsLabel} próximas, primero hay que reasignarlas o cancelarlas. Nada se borra y puedes reactivarlo cuando quieras.
+                            </p>
+                            <div className="flex justify-end gap-2">
+                              <Button variant="ghost" size="sm" onClick={() => setConfirmDeactivate(false)} disabled={setActive.isPending}>No</Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => toggleActive(selected)}
+                                isLoading={setActive.isPending}
+                                className="border-rose-200 text-rose-700 hover:bg-rose-50"
+                              >
+                                Sí, desactivar
+                              </Button>
+                            </div>
+                          </div>
+                        ) : (
+                          <Button variant="ghost" size="sm" onClick={() => setConfirmDeactivate(true)} className="text-rose-700">
+                            Desactivar
+                          </Button>
+                        )
+                      ) : (
+                        <Button variant="outline" size="sm" onClick={() => toggleActive(selected)} isLoading={setActive.isPending}>
+                          Reactivar
+                        </Button>
+                      )}
+                      {activeError ? (
+                        <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{activeError}</p>
+                      ) : null}
+                    </section>
+                  ) : null}
+
+                  {canManage ? (
+                    <StaffAccessSection member={selected} professionalLabel={professionalLabel} onNotice={setNotice} />
+                  ) : null}
+                </CardContent>
+              </Card>
+
+              {canManage ? (
+                <StaffQrCard
+                  member={selected}
+                  professionalLabel={professionalLabel}
+                  link={qrLinks[selected.id]}
+                  onIssued={(memberId, link) => setQrLinks((prev) => ({ ...prev, [memberId]: link }))}
+                />
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      )}
+
+      <StaffFormModal
+        open={formOpen}
+        member={editing}
+        professionalLabel={professionalLabel}
+        onClose={() => { setFormOpen(false); setEditing(null); }}
+        onSaved={handleSaved}
+      />
     </div>
   );
 }

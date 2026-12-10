@@ -1,23 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
-import { Clock3, LayoutGrid, List, Pencil, Plus, Scissors, Search, Sparkles, Stethoscope, Tag, Wrench } from "lucide-react";
-import { listServices } from "@/api/services";
+import { AlertCircle, CheckCircle2, Clock3, LayoutGrid, List, Pencil, Plus, Scissors, Search, Sparkles, Stethoscope, Tag, Wrench, X } from "lucide-react";
+import { ErrorState } from "@/components/feedback/ErrorState";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
-import { Modal } from "@/components/ui/Modal";
 import { useDynamicLabel } from "@/hooks/useDynamicLabel";
 import { useTenant } from "@/hooks/useTenant";
 import { cn } from "@/utils/cn";
+import { toApiError } from "@/utils/errors";
 import { formatCurrency } from "@/utils/format";
-import { toUpperText } from "@/utils/forms";
+import { ServiceFormModal } from "./components/ServiceFormModal";
+import { useServiceCatalog, useSetServiceActive, useTenantSlug } from "./hooks";
 import type { ServiceItem } from "./types";
 
-function emptyService(): ServiceItem {
-  return { id: "", name: "", category: "", durationMin: 30, priceMxn: 0, active: true, description: "" };
-}
-
-type ServiceFormErrors = { name?: string; category?: string; durationMin?: string; priceMxn?: string };
+type Notice = { tone: "success" | "error"; text: string };
 
 function categoryIcon(category: string) {
   const c = category.toLowerCase();
@@ -44,33 +41,36 @@ function styleForCategory(category: string, categories: string[]) {
 }
 
 export default function ServicesView() {
-  const { tenant, tenantId } = useTenant();
+  const { tenant, role } = useTenant();
+  const tenantSlug = useTenantSlug();
   const t = useDynamicLabel();
-  const effectiveTenantId = tenantId ?? "barberia-elite";
-  const [items, setItems] = useState<ServiceItem[]>([]);
+  // Alta, edición y activar/desactivar: permisos `servicios:create|update|delete|restore`, solo admin por defecto.
+  // El staff solo tiene `servicios:read`: ve el catálogo sin acciones.
+  const canManage = role === "admin";
+
+  const catalog = useServiceCatalog();
+  const setActive = useSetServiceActive();
+  const items = useMemo(() => catalog.data ?? [], [catalog.data]);
+
   const [query, setQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
-  const [modalOpen, setModalOpen] = useState(false);
-  const [form, setForm] = useState<ServiceItem>(emptyService());
-  const [errors, setErrors] = useState<ServiceFormErrors>({});
-  const [isLoading, setIsLoading] = useState(true);
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<ServiceItem | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
 
   useEffect(() => {
-    let active = true;
-    setIsLoading(true);
     setQuery("");
     setCategoryFilter("all");
-    setModalOpen(false);
-    setForm(emptyService());
-    setErrors({});
-    void listServices(effectiveTenantId).then((data) => {
-      if (!active) return;
-      setItems(data);
-      setIsLoading(false);
-    });
-    return () => { active = false; };
-  }, [effectiveTenantId]);
+    setFormOpen(false);
+    setEditing(null);
+    setNotice(null);
+  }, [tenantSlug]);
+
+  // Si la categoría elegida deja de existir (se editó o se vació), se vuelve a "Todas".
+  useEffect(() => {
+    if (categoryFilter !== "all" && !items.some((s) => s.category === categoryFilter)) setCategoryFilter("all");
+  }, [items, categoryFilter]);
 
   const serviceLabel = t("service", "Servicio");
   const servicesLabel = t("services", "Servicios");
@@ -104,54 +104,43 @@ export default function ServicesView() {
   }, [items]);
 
   function openCreate() {
-    setForm(emptyService());
-    setErrors({});
-    setModalOpen(true);
+    setEditing(null);
+    setFormOpen(true);
   }
 
   function openEdit(item: ServiceItem) {
-    setForm({ ...item });
-    setErrors({});
-    setModalOpen(true);
+    setEditing(item);
+    setFormOpen(true);
   }
 
-  function validate(next: ServiceItem): ServiceFormErrors {
-    const nextErrors: ServiceFormErrors = {};
-    if (!next.name.trim()) nextErrors.name = "El nombre es obligatorio.";
-    if (!next.category.trim()) nextErrors.category = "La categoría es obligatoria.";
-    if (!Number.isFinite(next.durationMin) || next.durationMin <= 0) nextErrors.durationMin = "La duración debe ser mayor a 0 minutos.";
-    if (!Number.isFinite(next.priceMxn) || next.priceMxn <= 0) nextErrors.priceMxn = "El precio debe ser mayor a $0 MXN.";
-    return nextErrors;
-  }
-
-  function saveService() {
-    const normalized: ServiceItem = {
-      ...form,
-      name: toUpperText(form.name.trim()),
-      category: toUpperText(form.category.trim()),
-      description: form.description ? toUpperText(form.description.trim()) : "",
-      durationMin: Math.round(form.durationMin),
-      priceMxn: Math.round(form.priceMxn),
-    };
-    const nextErrors = validate(normalized);
-    setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) return;
-
-    const record: ServiceItem = {
-      ...normalized,
-      id: form.id || `s-${Date.now()}`,
-      description: normalized.description || undefined,
-    };
-    setItems((prev) => {
-      const exists = prev.some((p) => p.id === record.id);
-      return exists ? prev.map((p) => (p.id === record.id ? record : p)) : [record, ...prev];
+  function handleSaved(item: ServiceItem, created: boolean) {
+    setFormOpen(false);
+    setEditing(null);
+    setNotice({
+      tone: "success",
+      text: created ? `${item.name} quedó en tu catálogo.` : `Cambios de ${item.name} guardados.`,
     });
-    setModalOpen(false);
   }
 
-  function toggleActive(id: string) {
-    setItems((prev) => prev.map((s) => (s.id === id ? { ...s, active: !s.active } : s)));
+  function toggleActive(item: ServiceItem) {
+    const nextActive = !item.active;
+    setActive.mutate(
+      { id: item.id, active: nextActive },
+      {
+        onSuccess: (updated) =>
+          setNotice({
+            tone: "success",
+            text: nextActive
+              ? `${updated.name} está activo de nuevo y ya se puede agendar.`
+              : `${updated.name} quedó desactivado: ya no se ofrece al agendar. Las ${t("appointments", "Citas").toLowerCase()} que ya tiene se conservan.`,
+          }),
+        onError: (error) => setNotice({ tone: "error", text: toApiError(error).message }),
+      },
+    );
   }
+
+  const isToggling = (id: string) => setActive.isPending && setActive.variables?.id === id;
+  const loadError = catalog.isError && items.length === 0 ? toApiError(catalog.error) : null;
 
   return (
     <div className="space-y-5">
@@ -163,15 +152,33 @@ export default function ServicesView() {
             Catálogo de {servicesLabel.toLowerCase()} con duración, precio y disponibilidad por categoría.
           </p>
         </div>
-        <Button onClick={openCreate} leftIcon={<Plus className="h-4 w-4" />} className="self-start shadow-sm">
-          Nuevo {serviceLabel.toLowerCase()}
-        </Button>
+        {canManage ? (
+          <Button onClick={openCreate} leftIcon={<Plus className="h-4 w-4" />} className="self-start shadow-sm">
+            Nuevo {serviceLabel.toLowerCase()}
+          </Button>
+        ) : null}
       </div>
 
+      {notice ? (
+        <div
+          role={notice.tone === "error" ? "alert" : "status"}
+          className={cn(
+            "flex items-start gap-2 rounded-xl border px-3 py-2.5 text-sm",
+            notice.tone === "success" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-rose-200 bg-rose-50 text-rose-700",
+          )}
+        >
+          {notice.tone === "success" ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /> : <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />}
+          <p className="min-w-0 flex-1">{notice.text}</p>
+          <button type="button" onClick={() => setNotice(null)} className="rounded p-0.5 opacity-70 hover:opacity-100" aria-label="Cerrar aviso">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      ) : null}
+
       <div className="grid gap-3 sm:grid-cols-3">
-        <MetricCard label={`Total de ${servicesLabel.toLowerCase()}`} value={String(stats.total)} hint="En catálogo" />
-        <MetricCard label="Activos" value={String(stats.active)} hint="Disponibles para agendar" accent />
-        <MetricCard label="Precio promedio" value={formatCurrency(stats.avgPrice)} hint="Ticket base estimado" />
+        <MetricCard label={`Total de ${servicesLabel.toLowerCase()}`} value={catalog.isLoading ? "…" : String(stats.total)} hint="En catálogo" />
+        <MetricCard label="Activos" value={catalog.isLoading ? "…" : String(stats.active)} hint="Disponibles para agendar" accent />
+        <MetricCard label="Precio promedio" value={catalog.isLoading ? "…" : formatCurrency(stats.avgPrice)} hint="Ticket base estimado" />
       </div>
 
       <Card className="overflow-hidden border-zinc-200/90 shadow-none transition-all hover:shadow-sm">
@@ -258,9 +265,29 @@ export default function ServicesView() {
             })}
           </div>
 
-          {isLoading ? (
+          {catalog.isLoading ? (
             <div className="rounded-xl border border-dashed border-zinc-200 bg-zinc-50/50 px-4 py-10 text-center text-sm text-zinc-500">
               Cargando {servicesLabel.toLowerCase()}...
+            </div>
+          ) : loadError ? (
+            <ErrorState
+              title={`No pudimos cargar tus ${servicesLabel.toLowerCase()}`}
+              message={loadError.message}
+              onRetry={() => void catalog.refetch()}
+            />
+          ) : items.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-zinc-200 bg-zinc-50/60 px-6 py-12 text-center">
+              <p className="text-sm font-medium text-zinc-700">Aún no tienes {servicesLabel.toLowerCase()} en tu catálogo.</p>
+              <p className="mt-1 text-xs text-zinc-500">
+                {canManage
+                  ? `Agrega el primero con su duración y precio para poder agendarlo.`
+                  : "Pide al administrador del negocio que dé de alta el catálogo."}
+              </p>
+              {canManage ? (
+                <Button size="sm" className="mt-4" onClick={openCreate} leftIcon={<Plus className="h-4 w-4" />}>
+                  Nuevo {serviceLabel.toLowerCase()}
+                </Button>
+              ) : null}
             </div>
           ) : filtered.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-zinc-200 bg-zinc-50/60 px-6 py-12 text-center">
@@ -289,22 +316,26 @@ export default function ServicesView() {
                             <Icon className="h-4 w-4" />
                           </span>
                           <div className="min-w-0">
-                            <span className={cn("inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-wide", style.chip)}>
-                              {item.category}
-                            </span>
-                            <h3 className="mt-2 text-sm font-semibold leading-snug text-zinc-900">{item.name}</h3>
+                            {item.category ? (
+                              <span className={cn("mb-2 inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-wide", style.chip)}>
+                                {item.category}
+                              </span>
+                            ) : null}
+                            <h3 className="text-sm font-semibold leading-snug text-zinc-900">{item.name}</h3>
                             <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-zinc-500">{item.description || "Sin descripción"}</p>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => openEdit(item)}
-                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-transparent text-zinc-400 transition-all hover:border-zinc-200 hover:bg-zinc-50 hover:text-zinc-700"
-                          aria-label={`Editar ${item.name}`}
-                          title="Editar"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
+                        {canManage ? (
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-transparent text-zinc-400 transition-all hover:border-zinc-200 hover:bg-zinc-50 hover:text-zinc-700"
+                            aria-label={`Editar ${item.name}`}
+                            title="Editar"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                        ) : null}
                       </div>
 
                       <div className="mt-4 flex items-end justify-between gap-3">
@@ -319,25 +350,24 @@ export default function ServicesView() {
                       </div>
 
                       <div className="mt-4 flex items-center justify-between gap-3 border-t border-zinc-100 pt-3">
-                        <button
-                          type="button"
-                          onClick={() => toggleActive(item.id)}
-                          className="inline-flex items-center gap-2 rounded-md text-left transition-opacity hover:opacity-80"
-                          title={item.active ? "Desactivar servicio" : "Activar servicio"}
-                        >
+                        <div className="inline-flex items-center gap-2">
                           <Badge tone={item.active ? "success" : "neutral"} dot>
                             {item.active ? "Activo" : "Inactivo"}
                           </Badge>
-                          <span className="text-[11px] text-zinc-400">{item.active ? "Visible" : "Oculto"}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openEdit(item)}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition-all hover:border-zinc-300 hover:bg-zinc-50"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          Editar
-                        </button>
+                          <span className="text-[11px] text-zinc-400">{item.active ? "Se puede agendar" : "No se ofrece"}</span>
+                        </div>
+                        {canManage ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => toggleActive(item)}
+                            isLoading={isToggling(item.id)}
+                            disabled={setActive.isPending}
+                            className={item.active ? "text-rose-700" : undefined}
+                          >
+                            {item.active ? "Desactivar" : "Activar"}
+                          </Button>
+                        ) : null}
                       </div>
                     </div>
                   </article>
@@ -354,7 +384,7 @@ export default function ServicesView() {
                     <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Duración</th>
                     <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Precio</th>
                     <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">Estado</th>
-                    <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-zinc-500">Acciones</th>
+                    {canManage ? <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-zinc-500">Acciones</th> : null}
                   </tr>
                 </thead>
                 <tbody>
@@ -365,24 +395,38 @@ export default function ServicesView() {
                         {item.description ? <p className="mt-0.5 text-xs text-zinc-500">{item.description}</p> : null}
                       </td>
                       <td className="px-4 py-3.5 align-top">
-                        <span className="inline-flex items-center gap-1.5 text-zinc-700"><Tag className="h-3.5 w-3.5 text-zinc-400" />{item.category}</span>
+                        {item.category ? (
+                          <span className="inline-flex items-center gap-1.5 text-zinc-700"><Tag className="h-3.5 w-3.5 text-zinc-400" />{item.category}</span>
+                        ) : (
+                          <span className="text-zinc-400">—</span>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 align-top">
                         <span className="inline-flex items-center gap-1.5 tabular-nums text-zinc-700"><Clock3 className="h-3.5 w-3.5 text-zinc-400" />{item.durationMin} min</span>
                       </td>
                       <td className="px-4 py-3.5 align-top font-medium tabular-nums text-zinc-900">{formatCurrency(item.priceMxn)}</td>
                       <td className="px-4 py-3.5 align-top">
-                        <button type="button" onClick={() => toggleActive(item.id)} className="inline-flex items-center">
-                          <Badge tone={item.active ? "success" : "neutral"} dot>{item.active ? "Activo" : "Inactivo"}</Badge>
-                        </button>
+                        <Badge tone={item.active ? "success" : "neutral"} dot>{item.active ? "Activo" : "Inactivo"}</Badge>
                       </td>
-                      <td className="px-4 py-3.5 align-top">
-                        <div className="flex justify-end">
-                          <button type="button" onClick={() => openEdit(item)} className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition-all hover:border-zinc-300 hover:bg-zinc-50">
-                            <Pencil className="h-3.5 w-3.5" />Editar
-                          </button>
-                        </div>
-                      </td>
+                      {canManage ? (
+                        <td className="px-4 py-3.5 align-top">
+                          <div className="flex justify-end gap-2">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => toggleActive(item)}
+                              isLoading={isToggling(item.id)}
+                              disabled={setActive.isPending}
+                              className={item.active ? "text-rose-700" : undefined}
+                            >
+                              {item.active ? "Desactivar" : "Activar"}
+                            </Button>
+                            <button type="button" onClick={() => openEdit(item)} className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition-all hover:border-zinc-300 hover:bg-zinc-50">
+                              <Pencil className="h-3.5 w-3.5" />Editar
+                            </button>
+                          </div>
+                        </td>
+                      ) : null}
                     </tr>
                   ))}
                 </tbody>
@@ -392,29 +436,13 @@ export default function ServicesView() {
         </CardContent>
       </Card>
 
-      <Modal
-        open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        title={form.id ? `Editar ${serviceLabel.toLowerCase()}` : `Nuevo ${serviceLabel.toLowerCase()}`}
-        description="Configura el catálogo visible para la operación."
-        footer={<><Button variant="outline" onClick={() => setModalOpen(false)}>Cancelar</Button><Button onClick={saveService}>Guardar</Button></>}
-      >
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="sm:col-span-2">
-            <Input label={`Nombre del ${serviceLabel.toLowerCase()}`} value={form.name} onChange={(e) => setForm((p) => ({ ...p, name: toUpperText(e.target.value) }))} error={errors.name} placeholder="EJ. CORTE CLÁSICO" />
-          </div>
-          <Input label="Categoría" value={form.category} onChange={(e) => setForm((p) => ({ ...p, category: toUpperText(e.target.value) }))} error={errors.category} placeholder="EJ. CORTE" />
-          <Input label="Duración (min)" type="number" min={1} step={5} value={String(form.durationMin)} onChange={(e) => setForm((p) => ({ ...p, durationMin: Number(e.target.value) }))} error={errors.durationMin} />
-          <Input label="Precio (MXN)" type="number" min={1} step={10} value={String(form.priceMxn)} onChange={(e) => setForm((p) => ({ ...p, priceMxn: Number(e.target.value) }))} error={errors.priceMxn} />
-          <label className="flex items-center gap-2 self-end pb-2 text-sm text-zinc-700">
-            <input type="checkbox" checked={form.active} onChange={(e) => setForm((p) => ({ ...p, active: e.target.checked }))} className="h-4 w-4 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-300" />
-            Activo en catálogo
-          </label>
-          <div className="sm:col-span-2">
-            <Input label="Descripción (opcional)" value={form.description ?? ""} onChange={(e) => setForm((p) => ({ ...p, description: toUpperText(e.target.value) }))} placeholder="DETALLE OPERATIVO" />
-          </div>
-        </div>
-      </Modal>
+      <ServiceFormModal
+        open={formOpen}
+        service={editing}
+        serviceLabel={serviceLabel}
+        onClose={() => { setFormOpen(false); setEditing(null); }}
+        onSaved={handleSaved}
+      />
     </div>
   );
 }

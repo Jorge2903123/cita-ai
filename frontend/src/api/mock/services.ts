@@ -1,5 +1,9 @@
-import type { ServiceItem } from "@/modules/services/types";
-import { getTenantData } from "./data";
+// Catálogo simulado. Imita las reglas de la API real (spec 002): nombre obligatorio, duración de 1 a 1440 min,
+// precio entero desde $0, categoría y descripción opcionales, baja lógica (nunca se borra).
+// Los cambios viven en memoria hasta recargar; el modal de nueva cita lee este mismo catálogo.
+
+import type { ServiceInput, ServiceItem } from "@/modules/services/types";
+import { ApiError } from "@/utils/errors";
 
 const SERVICES: Record<string, ServiceItem[]> = {
   "barberia-elite": [
@@ -25,6 +29,74 @@ const SERVICES: Record<string, ServiceItem[]> = {
   ],
 };
 
+const FALLBACK_TENANT = "barberia-elite";
+const stores = new Map<string, ServiceItem[]>();
+let sequence = 100;
+
+function store(tenantId: string): ServiceItem[] {
+  const key = tenantId in SERVICES ? tenantId : FALLBACK_TENANT;
+  let items = stores.get(key);
+  if (!items) {
+    items = (SERVICES[key] ?? []).map((s) => ({ ...s }));
+    stores.set(key, items);
+  }
+  return items;
+}
+
+const copy = (s: ServiceItem): ServiceItem => ({ ...s });
+
+function notFound(): ApiError {
+  return new ApiError("No encontramos lo que buscas.", 404, "NO_ENCONTRADO");
+}
+
+function normalize(input: ServiceInput): Omit<ServiceItem, "id" | "active"> {
+  const name = input.name.trim();
+  const category = input.category?.trim() ?? "";
+  const description = input.description?.trim() ?? "";
+  const fields: Record<string, string> = {};
+  if (!name) fields.nombre = "Escribe el nombre del servicio.";
+  if (!Number.isInteger(input.durationMin) || input.durationMin < 1 || input.durationMin > 1440) {
+    fields.duracionMin = "La duración debe ser de 1 a 1440 minutos.";
+  }
+  if (!Number.isInteger(input.priceMxn) || input.priceMxn < 0) fields.precioMxn = "El precio no puede ser negativo.";
+  if (Object.keys(fields).length > 0) {
+    throw new ApiError("Revisa los datos marcados e intenta de nuevo.", 422, "VALIDACION_FALLIDA", fields);
+  }
+  return {
+    name,
+    category,
+    durationMin: input.durationMin,
+    priceMxn: input.priceMxn,
+    ...(description ? { description } : {}),
+  };
+}
+
+/** Todo el catálogo del negocio (activos e inactivos), en el orden en que se dio de alta. */
 export function getMockServices(tenantId: string): ServiceItem[] {
-  return getTenantData(SERVICES, tenantId).map((s) => ({ ...s }));
+  return store(tenantId).map(copy);
+}
+
+export function createMockService(tenantId: string, input: ServiceInput): ServiceItem {
+  const record: ServiceItem = { id: "", active: true, ...normalize(input) };
+  sequence += 1;
+  record.id = `s${sequence}`;
+  store(tenantId).push(record);
+  return copy(record);
+}
+
+export function updateMockService(tenantId: string, id: string, input: ServiceInput): ServiceItem {
+  const items = store(tenantId);
+  const index = items.findIndex((s) => s.id === id);
+  const current = items[index];
+  if (!current) throw notFound();
+  const updated: ServiceItem = { id, active: current.active, ...normalize(input) };
+  items[index] = updated;
+  return copy(updated);
+}
+
+export function setMockServiceActive(tenantId: string, id: string, active: boolean): ServiceItem {
+  const item = store(tenantId).find((s) => s.id === id);
+  if (!item) throw notFound();
+  item.active = active;
+  return copy(item);
 }

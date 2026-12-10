@@ -6,6 +6,7 @@ import {
 import {
   CalendarClock,
   CalendarDays,
+  PawPrint,
   ReceiptText,
   Users,
   Wrench,
@@ -17,6 +18,8 @@ import { isModuleSlug } from "@/utils/tenant";
 export interface ModuleDefinition {
   slug: ModuleSlug;
   labelKey: string;
+  /** Si el negocio no trae esa etiqueta (p. ej. `items` solo existe en los giros con "sujeto"). */
+  labelFallback?: string;
   description: string;
   icon: LucideIcon;
   component: LazyExoticComponent<ComponentType>;
@@ -36,6 +39,14 @@ export const MODULE_REGISTRY: Record<ModuleSlug, ModuleDefinition> = {
     description: "Directorio central con información dinámica por negocio.",
     icon: Users,
     component: lazy(() => import("@/modules/customers/CustomersView")),
+  },
+  pets: {
+    slug: "pets",
+    labelKey: "items",
+    labelFallback: "Mascotas",
+    description: "Ficha, tutores y expediente clínico: visitas, vacunas y notas.",
+    icon: PawPrint,
+    component: lazy(() => import("@/modules/pets/PetsView")),
   },
   services: {
     slug: "services",

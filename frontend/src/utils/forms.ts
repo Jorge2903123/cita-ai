@@ -2,6 +2,19 @@ export function toUpperText(value: string): string {
   return value.toLocaleUpperCase("es-MX");
 }
 
+const E164 = /^\+[1-9]\d{7,14}$/;
+
+/**
+ * Teléfono → E.164, con la misma regla del backend (ClienteEntrada.telefono): se quitan espacios, guiones,
+ * puntos y paréntesis; con 10 dígitos y sin `+` se antepone `+52`. Devuelve `null` si no queda un E.164 válido.
+ */
+export function normalizePhoneE164(value: string): string | null {
+  const cleaned = value.trim().replace(/[\s\-().]/g, "");
+  if (!cleaned) return null;
+  const candidate = /^\d{10}$/.test(cleaned) ? `+52${cleaned}` : cleaned;
+  return E164.test(candidate) ? candidate : null;
+}
+
 export function todayLocalIso(): string {
   const now = new Date();
   const year = now.getFullYear();

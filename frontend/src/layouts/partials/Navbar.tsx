@@ -1,5 +1,6 @@
 import { LogOut, Menu } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { APP_ENV } from "@/config/env";
 import { useAuth } from "@/hooks/useAuth";
 import { useTenant } from "@/hooks/useTenant";
 import { ROLE_LABELS } from "@/types/tenant";
@@ -57,9 +58,11 @@ export function Navbar({ onMenuClick }: NavbarProps) {
             <h1 className="truncate text-sm font-semibold text-zinc-900 sm:text-base">
               {tenant.name}
             </h1>
-            <span className="hidden rounded-full bg-[var(--tenant-primary-soft)] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--tenant-primary)] sm:inline-flex">
-              Demo
-            </span>
+            {APP_ENV.useMockApi ? (
+              <span className="hidden rounded-full bg-[var(--tenant-primary-soft)] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--tenant-primary)] sm:inline-flex">
+                Demo
+              </span>
+            ) : null}
           </div>
           <p className="text-xs text-zinc-500">
             {humanize(tenant.business_type)} · {ROLE_LABELS[role]}
@@ -67,20 +70,23 @@ export function Navbar({ onMenuClick }: NavbarProps) {
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3">
-          <label className="hidden md:block">
-            <span className="sr-only">Cambiar negocio demo</span>
-            <select
-              value={tenant.tenant_id}
-              onChange={(e) => handleTenantSwitch(e.target.value)}
-              className="h-9 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 outline-none transition hover:border-zinc-300 focus:border-[var(--tenant-primary)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--tenant-primary)_15%,white)]"
-            >
-              {TENANT_OPTIONS.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          {/* Selector de negocios demo: solo con datos simulados. Con la API real, el negocio sale de la URL. */}
+          {APP_ENV.useMockApi ? (
+            <label className="hidden md:block">
+              <span className="sr-only">Cambiar negocio demo</span>
+              <select
+                value={tenant.tenant_id}
+                onChange={(e) => handleTenantSwitch(e.target.value)}
+                className="h-9 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 outline-none transition hover:border-zinc-300 focus:border-[var(--tenant-primary)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--tenant-primary)_15%,white)]"
+              >
+                {TENANT_OPTIONS.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
 
           <div className="hidden items-center gap-2 sm:flex">
             <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--tenant-primary-soft)] text-[11px] font-semibold text-[var(--tenant-primary)] ring-1 ring-inset ring-[color-mix(in_srgb,var(--tenant-primary)_15%,white)]">

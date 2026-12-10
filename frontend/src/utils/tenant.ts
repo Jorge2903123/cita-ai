@@ -1,5 +1,6 @@
 import type { Location } from "react-router-dom";
 import {
+  type AuthSession,
   DEFAULT_LABELS,
   MODULE_SLUGS,
   USER_ROLES,
@@ -36,6 +37,21 @@ export function resolveTenantId(location: Location): string | null {
   }
 
   return null;
+}
+
+/**
+ * La sesión sirve para el negocio de la URL solo si es de ese negocio. Con la API real, el backend saca el
+ * negocio del token: una sesión del negocio A abierta en `/t/negocio-b` mostraría datos de A.
+ * En modo mock se permite (el selector de negocios demo reutiliza la sesión).
+ */
+export function sessionBelongsToTenant(
+  session: AuthSession | null | undefined,
+  tenantSlug: string | null | undefined,
+  allowAnyTenant: boolean,
+): session is AuthSession {
+  if (!session) return false;
+  if (allowAnyTenant || !tenantSlug) return true;
+  return session.user.tenant_id === tenantSlug;
 }
 
 export function getTenantSlug(tenant: TenantConfig): string {
@@ -132,4 +148,9 @@ export function applyTenantTheme(theme: TenantTheme | undefined): void {
 
 export function isAuthRoute(pathname: string): boolean {
   return pathname === "/login";
+}
+
+/** Páginas públicas con token en la URL (QR del profesional `/p/`, enlace de la cita `/c/`): no cargan negocio ni piden sesión. */
+export function isPublicRoute(pathname: string): boolean {
+  return pathname.startsWith("/p/") || pathname.startsWith("/c/");
 }
